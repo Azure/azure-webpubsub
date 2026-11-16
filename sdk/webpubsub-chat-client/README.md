@@ -77,7 +77,7 @@ new ChatClient(credential: WebPubSubClientCredential)
 | Property | Type | Description |
 |----------|------|-------------|
 | `userId` | `string` | Current user's ID (throws if not started). Read-only — set internally on `start()`. |
-| `rooms` | `RoomInfo[]` | Snapshot of currently joined rooms (not live-updated) |
+| `rooms` | `RoomInfo[]` | Current joined-room cache; read again after room events to obtain updated entries. |
 
 #### Methods
 
@@ -85,12 +85,37 @@ new ChatClient(credential: WebPubSubClientCredential)
 |--------|-------------|
 | `start(options?)` | Connect and authenticate. Idempotent; concurrent calls share one in-flight promise. After `stop()` the client can be started again. Accepts `{ abortSignal }`. |
 | `stop()` | Disconnect and reset client state. Returns `Promise<void>`. |
-| `createRoom(title, members, options?)` | Create a new room with initial members. The current user is automatically added to the members list. Options: `{ roomId?, abortSignal? }` — supply `roomId` to choose an explicit id, otherwise the service assigns one. |
+| `getCurrentUserProperties(options?)` | Fetch the current user's complete properties object. Returns `{}` when none are set. |
+| `setCurrentUserProperties(properties, options?)` | Replace the current user's complete properties object. Requires `user.update_own_info`; pass `{}` to clear all properties. |
+| `getUserProperties(userId, options?)` | Fetch another user's properties. No special user permission is required. |
+| `getCurrentUserStatus(options?)` | Fetch the current user's status object, or `null` when unset. |
+| `setCurrentUserStatus(status, options?)` | Replace the current user's complete status. Requires `user.update_own_info`; `null` clears it. |
+| `getUserStatus(userId, options?)` | Fetch another user's status object, or `null` when unset. No special user permission is required. |
+| `subscribeUserStatus(userId, options?)` | Subscribe this connection to an existing user's status updates. |
+| `unsubscribeUserStatus(userId, options?)` | Idempotently remove this connection's status subscription for a user. |
+| `createRoom(title?, members?, options?)` | Create a room with optional title and initial members (default `[]`); the current user is always included. Options: `{ roomId?, properties?, abortSignal? }`. |
 | `getRoomDetail(roomId, options?)` | Get the detailed view of a room (`RoomDetail`). Options: `{ withMembers?, abortSignal? }` — pass `withMembers: true` to populate the `members` list (omitted otherwise). |
+| `refreshRoom(roomId, options?)` | Reload a canonical `RoomSnapshot` with required etag and defaultConversationId; refresh an unchanged existing cache entry. Options: `{ withMembers?, abortSignal? }`. Does not retry writes. |
+| `updateRoomProperties(request, options?)` | Conditionally update a room. Request: `{ roomId, etag, title?, properties? }`; options: `{ abortSignal? }`. Returns `UpdateRoomPropertiesResult` (`{ etag }`). Does not refresh the local cache or synthesize events. |
+| `getRoomMembers(roomId, options?)` | Fetch the current `RoomMember[]`, including each member's `userId` and `role`. Options: `{ abortSignal? }`. |
+| `createConversation(roomId, options?)` | Create a conversation in a room; returns `CreateConversationResult` (`{ conversation, roomEtag }`). Options: `{ title?, abortSignal? }`. Requires membership and `room.create_conversation`. |
+| `listConversations(parentRoom, options?)` | Fetch `ConversationInfo[]` for one active room. Options: `{ requireTitle?, requireProperties?, requireApproximateMessageTimestamp?, abortSignal? }`. Includes default and archived conversations, excludes deleted ones; no ordering or pagination guarantee. |
 | `addUserToRoom(roomId, userId, options?)` | Add user to room (admin operation) |
 | `removeUserFromRoom(roomId, userId, options?)` | Remove user from room (admin operation) |
-| `sendToRoom(roomId, message, options?)` | Send text message to room, returns a `SendMessageResult` (`{ messageId }`). Options: `{ mentions?, replyTo?, abortSignal? }`. |
+| `leaveRoom(roomId, options?)` | Leave as the current user through `chat.leaveRoom`. Options: `{ abortSignal? }`. |
+| `sendToRoom(roomId, message, options?)` | Send text message to room, returns a `SendMessageResult` (`{ messageId, etag }`). Options: `{ mentions?, replyTo?, abortSignal? }`. |
+| `sendMessage(conversation, content, options?)` | Send text, base64 binary or ordered content items to a default or explicit conversation. Returns `{ messageId, etag }`. Options: `{ mentions?, replyTo?, metadata?, abortSignal? }`. |
+| `dereference(request, options?)` | Load a persisted message item's referenced text, base64 binary or download URI. Request: `{ conversation, messageId, type, reference }`; options: `{ abortSignal? }`. |
+| `editMessage(request, options?)` | Edit an authored message using its exact current etag. Request: `{ conversation, messageId, etag, content, mentions?, replyTo?, metadata? }`; options: `{ abortSignal? }`. Returns `EditMessageResult` (`{ etag }`). |
+| `appendMessageItem(request, options?)` | Append one item. Request: `{ conversation, messageId, etag, type, isAttachment, content, metadata? }`. Returns `AppendMessageItemResult` (`{ itemIndex, etag }`). Options: `{ abortSignal? }`. |
+| `updateMessageItem(request, options?)` | Replace one complete item. Request: `{ conversation, messageId, etag, itemIndex, item }`. Returns `UpdateMessageItemResult` (`{ etag }`). Options: `{ abortSignal? }`. |
+| `deleteMessageItem(request, options?)` | Remove one item. Request: `{ conversation, messageId, etag, itemIndex }`. Returns `DeleteMessageItemResult` (`{ etag }`). Options: `{ abortSignal? }`. |
 | `listRoomMessages(roomId, options?)` | Paged async iterator over room message history (auto-paginates). Use `for await` to stream every message, or `.byPage({ maxPageSize })` to load up to `maxPageSize` messages at a time. `options = { startId?, endId?, maxPageSize?, abortSignal? }` |
+| `listConversationMessages(conversation, options?)` | Query default or explicit conversation history with the same paging, decoding and options as `listRoomMessages()`. Does not require a local room-cache entry; the service authorizes access. |
+
+Empty history completes without yielding messages. `byPage()` yields empty
+pages as returned by the service. Query failures reject iteration rather than
+being returned as empty history.
 
 Every asynchronous method accepts an optional final `options` argument
 extending `OperationOptions` (`{ abortSignal?: AbortSignalLike }`) to
@@ -101,6 +126,208 @@ const ac = new AbortController();
 setTimeout(() => ac.abort(), 5000);
 await client.sendToRoom(roomId, "hi", { abortSignal: ac.signal });
 ```
+
+Create a room with initial properties, or omit its title using `undefined`:
+
+```typescript
+const room = await client.createRoom(undefined, ["bob"], {
+  properties: { category: "support", preferences: { language: "en" } },
+});
+const personalRoom = await client.createRoom();
+```
+
+Existing `createRoom("Title", members, options)` calls remain supported. Titles
+may be empty strings and are limited to 256 UTF-16 code units. Initial properties
+must be a JSON object; omission or `null` means no properties, while `{}` stores
+an empty object. Nested values may be any JSON value. The complete serialized
+properties JSON, including syntax and escaping, must fit in 64 KiB of UTF-16,
+independently of the UTF-8 WebSocket encoding. The service validates these limits.
+User IDs are deduplicated and the caller is included automatically. Pass
+`options.roomId` to choose an ID or omit it for a service-generated one.
+
+Create an additional conversation with an optional title of at most 256 characters:
+
+```typescript
+const { conversation, roomEtag } = await client.createConversation(roomId, { title: "Discussion" });
+console.log(conversation.roomId, conversation.topicId, conversation.conversationId);
+console.log(roomEtag); // Canonical room version after creating the conversation.
+```
+
+The service generates the IDs. Creation does not change the room's default
+conversation: `sendToRoom()` and `listRoomMessages()` still use that default.
+Use `sendMessage()` to send to that conversation and
+`listConversationMessages()` to read its history:
+
+```typescript
+for await (const message of client.listConversationMessages(conversation)) {
+  console.log(message.messageId, message.content);
+}
+const pages = client.listConversationMessages(
+  { conversationId: conversation.conversationId },
+  { startId: "0", maxPageSize: 50 },
+).byPage({ maxPageSize: 20 });
+```
+
+Address a conversation with `{ conversationId }`, `{ roomId, topicId }`, or
+`{ roomId }` for its default topic. Supplied IDs must agree; the service validates
+them, membership and history permission. Explicit history queries do not add
+rooms to the local joined-room cache. `listRoomMessages()` retains its existing
+cache check and selects the cached default conversation. Neither method yields
+messages for empty history; both propagate query failures and use the same
+codec decoding. Agent history preserves stored items and loads externally stored
+Text items for decoding; binary media remains available for explicit dereference.
+
+`createConversation()` returns `{ conversation, roomEtag }`, not a bare
+ChatConversation. Pass `result.conversation` to `sendMessage()` when using the
+result without destructuring. `roomEtag` is the canonical room version after
+creation and may become stale after subsequent changes; it is not a message
+etag and must not be used to edit a message. Chat creation sends ConversationCreated
+to every room connection except the calling connection, including other
+connections belonging to the caller.
+
+Listen for these service notifications with `conversation-created`:
+
+```typescript
+client.on("conversation-created", ({ conversation, title, state, roomEtag }) => {
+  console.log(conversation, title, state, roomEtag);
+});
+```
+
+The event exposes the stored title, initial state `"Normal"` and the room etag
+after creation. For known rooms, the cached etag is updated before listeners
+run; room title, properties, default conversation and membership are unchanged.
+Unknown or departed rooms are not added to the joined-room cache. Notifications
+are applied in receive order without comparing opaque etag strings.
+The invoking chat connection uses the `createConversation()` result instead;
+the SDK does not synthesize a local creation event. REST creation notifies all
+room connections. This event does not maintain a local conversation list.
+
+REST conversation replacements, updates, archiving and soft deletion emit
+`conversation-updated` to all room connections:
+
+```typescript
+client.on("conversation-updated", ({ conversation, title, state, roomEtag }) => {
+  console.log(conversation, title, state, roomEtag);
+});
+```
+
+`state` is `"Normal"`, `"Archived"` or `"SoftDeleted"`. Known cached rooms have
+their etag updated before listeners run; other room fields and membership are
+preserved. A soft-deleted conversation does not remove its room. Unknown or
+departed rooms are not added to the cache. As with creation events, versions
+are applied in receive order without sorting opaque etags. Applications manage
+their own conversation lists and can remove/mark entries based on state.
+`off("conversation-updated", listener)` removes the application listener, not
+the SDK's internal cache handling. The SDK does not expose REST topic mutation
+methods as part of this event implementation.
+
+To read members with their roles instead of only the IDs in room detail:
+
+```typescript
+const members = await client.getRoomMembers(roomId);
+for (const member of members) {
+  console.log(member.userId, member.role);
+}
+```
+
+This fetches the current list from the service. Roles are strings and may
+include custom role names; the result is not maintained as a local member cache.
+
+Use `await client.leaveRoom(roomId)` to leave voluntarily, rather than the
+administrative `removeUserFromRoom()` operation. On success a cached room is
+removed before the `"room-left"` listener runs; the event fires once even if
+the service also sends a RoomLeft notification. If the room is not cached,
+the request still goes to the service, but no local event is synthesized.
+Invocation failure alone does not remove cached membership or emit an event.
+
+The current spec also sends RoomLeft during room deletion. That best-effort
+notification can precede cleanup and be duplicated on retries. Refresh the
+room list on reconnect and use both roomId and defaultConversationId to
+distinguish a recreated room. The SDK currently removes cached rooms by roomId
+only and its `room-left` event omits defaultConversationId; recreation-aware
+notification handling remains an alignment task.
+
+Listen for canonical room updates with `room-updated`:
+
+```typescript
+client.on("room-updated", ({ room }) => {
+  console.log(room.roomId, room.title, room.properties, room.etag);
+});
+```
+
+The event contains the complete service snapshot, including
+`defaultConversationId` and a required `etag`. Its properties replace the
+previous object rather than merging; `null` clears them. Existing cached
+rooms are updated before listeners run, retaining any previously fetched
+member IDs. Unknown or departed rooms are not added to the joined-room cache,
+but their notifications are still exposed. The event is not a join signal.
+The public `RoomInfo.etag` is optional because RoomJoined does not supply it;
+room detail and RoomUpdated do. Stopped-state snapshots retain known etags.
+Updates are applied in receive order without comparing opaque etag strings.
+If a version is stale, fetch fresh room detail before retrying an update.
+
+For chat property updates, RoomUpdated excludes only the updating connection;
+other connections of the same user still receive it. REST room replacement
+notifies all room connections. Historical test results for caller delivery
+describe the earlier service contract, not this updated exclusion rule.
+
+User properties are free-form JSON objects (`UserProperties`, a
+`Record<string, unknown>`) and are read from the service, not a local cache.
+Setting properties replaces the entire object rather than merging fields:
+
+```typescript
+await client.setCurrentUserProperties({
+  nickname: "Alice",
+  preferences: { theme: "dark" },
+});
+const mine = await client.getCurrentUserProperties();
+const other = await client.getUserProperties("bob");
+await client.setCurrentUserProperties({}); // Clear all properties.
+```
+
+All three methods accept an optional final options object with `abortSignal`.
+Service failures are reported through `ChatError`; a property named `code`
+is ordinary application data, not an error indicator.
+
+The exported `UserProfile` type includes optional `properties` and `status`
+objects from the login contract. Unset properties are omitted; unset or cleared
+status is omitted rather than represented as `null` in that profile. This is
+a type-level contract: ChatClient does not currently expose a cached login
+profile. Use the user properties/status methods below to fetch current values.
+
+User status (`UserStatus`) is a free-form JSON object or `null`. Reads go to
+the service, and writes replace the complete object. An empty object is a
+valid status; only `null` clears it.
+
+```typescript
+import type { OnUserStatusUpdatedArgs } from "@azure/web-pubsub-chat-client";
+
+const onStatus = (event: OnUserStatusUpdatedArgs) => {
+  console.log(event.userId, event.status);
+};
+client.on("user-status-updated", onStatus);
+await client.subscribeUserStatus("bob");
+const status = await client.getUserStatus("bob");
+await client.setCurrentUserStatus({ activity: "busy" });
+await client.setCurrentUserStatus(null);
+await client.unsubscribeUserStatus("bob");
+client.off("user-status-updated", onStatus);
+```
+
+All five status methods accept optional `abortSignal` options. Registering a local listener
+does not create a service subscription, and removing it does not unsubscribe.
+Likewise, unsubscribing does not remove local listeners. Subscriptions belong
+to the connection; subscribe again after stop/start. The connection performing
+a status update is excluded from that update's notification, even if it is
+subscribed to its own user. The SDK does not synthesize a local status event.
+
+**Known transport limitation:** the current `@azure/web-pubsub-client` dependency
+omits top-level JSON `null` invocation payloads and discards JSON `null`
+invocation responses. Until the upstream fix is available, clearing status
+with `setCurrentUserStatus(null)` and reading an unset status cannot be relied
+on to complete correctly. The Chat SDK retains the specified `null` API
+contract without a protocol workaround. Nested `status: null` notification
+fields are not affected by this top-level payload issue.
 
 Include mentions or a reply target in the same options object:
 
@@ -113,7 +340,402 @@ await client.sendToRoom(roomId, "Hello @bob!", {
 
 These properties are included in both the sent message and the sender's local
 `message` event. Each property can be omitted or set to `null`; mention entries
-must be strings. Sending custom metadata is not currently supported by the server.
+must be strings. `sendToRoom()` does not expose custom metadata; use
+`sendMessage()` when metadata or richer content is needed.
+
+#### Full messages and attachments
+
+`sendMessage()` accepts `ChatConversation`: use `{ roomId }` for the default
+topic, `{ roomId, topicId }`, or `{ conversationId }`. When multiple IDs are
+supplied they must agree. Exactly one of `text`, `binary`, or a non-empty `items`
+array must be set in `MessageContent`. Binary strings are base64-encoded bytes.
+The service validates content, metadata, mentions, references and reply targets.
+
+```typescript
+await client.sendMessage({ roomId }, { text: "Hello" }, {
+  mentions: ["bob"],
+  metadata: { category: "greeting" },
+});
+await client.sendMessage(conversation, {
+  items: [
+    { type: "Text", isAttachment: false, content: { text: "A small attachment" } },
+    {
+      type: "Binary",
+      isAttachment: true,
+      content: { binary: "AAEC/w==" },
+      metadata: { contentType: "application/octet-stream", fileName: "sample.bin", size: 4 },
+    },
+  ],
+});
+```
+
+Each item declares `type: "Text" | "Binary"` and `isAttachment`, with inline
+`content.text` / `content.binary` or `content.reference`. To send an existing
+reference, copy its `storageType` and opaque `uri` without parsing the URI.
+The service externalizes inline attachment items: recipient notifications and
+history contain `content.reference` instead of the attachment bytes. Item
+metadata supports `contentType`, `fileName`, `size`, and a `custom` string map.
+Use `dereference()` to load a persisted item's referenced content.
+
+As with `sendToRoom()`, the sender observes one locally synthesized `message`
+event after a successful send. For `sendMessage()` this event contains the
+submitted content, not a persisted snapshot: inline attachments remain inline,
+and server-generated `createdAt` is absent. Read history to obtain
+stored references through `listRoomMessages()` or `listConversationMessages()`.
+The latest service contract returns `{ id, etag }` for both SendTextMessage and
+SendMessage. The etag identifies the initial persisted version and can be used
+for editing, but may become stale. The SDK returns
+`{ messageId, etag }`, while also copying the response etag into
+`event.message.etag` in the sender's local echo for both `sendToRoom()` and
+`sendMessage()`. The sending connection does not receive its own MessageCreated.
+Service notifications and `sendMessage()` local echoes include an optional
+`event.conversation` so messages from different topics can be distinguished.
+The existing `sendToRoom()` local echo remains unchanged.
+
+The stored body is limited to 65536 bytes after attachment externalization.
+Each externalized inline attachment is limited to 983025 bytes. Text sizes use
+UTF-8; binary sizes use decoded bytes. Message and custom item metadata allow
+at most 16 entries, keys at most 32 characters and values at most 64 characters.
+Mentions allow at most 10 existing user IDs; `replyTo` must identify a message
+in the same conversation. Service validation errors reject without a local echo.
+Mention IDs must match the .NET pattern
+`^(?!\.{1,2}\z)[^\s\p{Cc}\/\\#?:;]{1,64}\z`: no whitespace or control characters,
+no `/`, `\`, `#`, `?`, `:`, `;`, and neither `.` nor `..` as a whole ID.
+The service performs validation; the SDK does not duplicate this .NET regex.
+
+#### Loading attachments
+
+Pass the containing message's identity, the item's `"Text"` / `"Binary"` type
+and its `content.reference` to `dereference()`. There is no `item` wrapper or
+`itemIndex` parameter:
+
+```typescript
+const conversation = { roomId };
+for await (const message of client.listRoomMessages(roomId)) {
+  for (const item of message.content.items ?? []) {
+    const reference = item.content?.reference;
+    if (!reference || (item.type !== "Text" && item.type !== "Binary")) continue;
+    const result = await client.dereference({
+      conversation,
+      messageId: message.messageId,
+      type: item.type,
+      reference,
+    });
+    console.log(result.text, result.binary, result.downloadUri);
+  }
+}
+```
+
+`DereferenceResult.binary` is base64, not a `Uint8Array`; decode it as needed
+(for example `Buffer.from(result.binary, "base64")` in Node). Table attachments
+return inline text or base64 binary. The SDK does not automatically fetch a
+returned `downloadUri`.
+Text, binary and download fields may be absent or `null`, so check which was returned.
+
+The caller must currently be a room member with `room.history` permission.
+The service checks that the type and reference belong to the same item in the
+current persisted message; removed, replaced or unrelated references cannot be
+used to read that message's attachments. Copy the reference unchanged, without
+parsing its URI. For Agent streaming, wait for a subsequent checkpoint before
+loading the persisted message and its references.
+
+#### Agent images and attachment replay
+
+Live Agent messages retain attachment flags, media metadata and original array
+positions. A generated image is a `Binary` placeholder with empty `content`,
+not inline image bytes or a dereference-ready URI. Its `metadata.contentType`,
+`fileName` and `size` are retained when supplied. Text attachments remain Text;
+metadata maps replace previous maps without losing accumulated content.
+An attachment-only update emits a `message` event even when it produces no
+AG-UI event. In that case `decodedMessage.delta` is undefined, not a repeated
+text delta. Unknown positions in a partially observed stream are empty item
+placeholders rather than compressed indexes.
+
+Wait for `message-checkpoint` before loading a live image:
+
+```typescript
+import type { OnMessageCheckpointArgs } from "@azure/web-pubsub-chat-client";
+
+async function readCheckpointImage(checkpoint: OnMessageCheckpointArgs, itemIndex: number) {
+  for await (const message of client.listConversationMessages(checkpoint.conversation)) {
+    if (message.messageId !== checkpoint.messageId) continue;
+    const item = message.content.items?.[itemIndex];
+    if (item?.type !== "Binary" || !item.content?.reference) return;
+    const result = await client.dereference({
+      conversation: checkpoint.conversation,
+      messageId: message.messageId,
+      type: item.type,
+      reference: item.content.reference,
+    });
+    return result.binary; // Base64 bytes, loaded only on demand.
+  }
+}
+```
+
+`message-checkpoint` carries roomId, streamId, conversation, messageId, etag
+and optional itemIndex. It marks successful persistence of prior items, does
+not replay a codec delta, and updates the receiver's etag for subsequent live
+messages. A checkpoint may cover the whole message, so retain the live array
+position when deciding which image to read. Snapshots can advance while being
+queried; the returned history etag may be newer. The SDK does not download
+images or automatically query history on every checkpoint of a healthy stream.
+
+The latest service spec checks for checkpoints every 10 seconds while the
+Agent runs, including before the first item. With no changed items it can repeat
+the same checkpoint/etag without writing storage. Changed items are checkpointed
+only after saving; a failed save does not replay an older checkpoint after
+newer items. A repeated checkpoint is not a new content delta.
+
+#### Agent mid-stream recovery
+
+The SDK automatically recovers an observed Agent stream whose initial
+MessageUpdated announcement was missed, including when a client starts while
+generation is already in progress:
+
+1. Ignore MessageItem updates until the first checkpoint, while still handling
+   Close and endOfStream. The snapshot already contains the preceding items.
+2. Fetch the message identified by conversation/messageId and buffer subsequent
+   MessageItem updates on that same stream while the read is pending.
+3. If the read etag matches the checkpoint, install that snapshot and replay the
+   buffered updates in stream order. Never apply across a stream sequence gap;
+   wait for a later checkpoint and recover again.
+4. If etags differ, do not replay that buffer onto the read result. A final
+   message (no streamId) can be used directly; otherwise restart from a later
+   checkpoint and buffer only the updates after it.
+
+Recovery uses the checkpoint's exact message ID (without converting uint64 IDs
+to JavaScript numbers) to query history. External Text attachments are loaded
+for codec reconstruction; Binary references and their metadata are preserved
+without downloading image bytes. The recovered baseline is emitted through
+`message` with `decodedMessage.delta` undefined, followed by new live updates
+for the same message. Reconcile by conversation/message identity rather than
+appending a new UI message for every emission. Recovery does not synthesize a
+`message-updated` notification.
+
+Stream-sequence duplicates are ignored; gaps invalidate the current baseline.
+A later checkpoint can supersede an in-flight recovery read, and repeated
+checkpoints do not duplicate content. During initial recovery the checkpoint
+event is emitted once its baseline is installed. Healthy streams continue
+exposing checkpoints without reloading history.
+
+Each recovery read, including Text attachment loading, has a 30-second timeout.
+The buffer is limited to 1024 frames and 4 MiB of UTF-16 serialized payload
+accounting. A failed read, unsupported codec, timeout or buffer overflow is
+logged; the SDK waits for a later checkpoint rather than applying uncertain
+content. Leave, stop/restart and clearing codecs cancel pending recovery and
+discard late results. Close/end before a checkpoint does not expose partial
+text; a normal stream end can still finish an already-started snapshot read.
+Close error codes and transport failures are logged, not exposed as a new
+public lifecycle event.
+
+This recovers streams actually observed by the connection, not a proactive
+scan of all in-progress room messages. If the stream ends before a usable
+checkpoint is received, explicitly query history. Reliable transport recovery
+of an existing connection and this checkpoint-based new-connection recovery
+are separate mechanisms.
+
+Historical messages retain the exact stored content/items, references, item
+order and media metadata. Codec decoding is a separate `decodedMessage`
+projection. For externally stored Text items in codec-backed messages, history
+queries call `dereference()` to obtain text for replay while keeping the
+original `content.reference` in the returned message. Missing/unreadable
+attachments reject the history query; a download-only response cannot be used
+as decoded text. Binary items are not parsed as AG-UI text and are not
+automatically downloaded. Custom codecs receive the item type, attachment
+flag, media fields and original reference as well as loaded text when applicable.
+
+#### Editing messages
+
+Use `event.message.etag` from the sender's local `message` event, history, or a
+`message-updated` notification. Local send echoes include the service response's
+initial etag; sending also returns `{ messageId, etag }`. An etag may become
+stale after a later update:
+
+```typescript
+client.on("message-updated", ({ conversation, message }) => {
+  // Replace the stored message in your UI and retain its new etag.
+  console.log(conversation, message.messageId, message.etag, message.content);
+});
+const edited = await client.editMessage({
+  conversation: { roomId },
+  messageId,
+  etag: currentEtag,
+  content: { text: "Updated text" },
+  metadata: null,
+});
+console.log(edited.etag); // Version produced by this edit; usable for the next edit.
+```
+
+Content is required and replaces the whole body using `sendMessage()`'s
+content and storage-size rules. For `mentions`, `replyTo`, and `metadata`,
+omission preserves the existing field, `null` clears it, and supplied values
+replace it. An empty mentions array clears mentions; an empty metadata object
+replaces metadata with `{}`. Editing mentions does not trigger an Agent run.
+
+The caller must be the author, a current room member, and have
+`room.publish_message` permission. A stale etag or `*` is rejected with
+`MessageETagMismatch`; reload before retrying instead of overwriting newer edits.
+The latest service EditMessage response is `{ etag }`, identifying the version
+produced by the edit; it is not a complete message snapshot. The service sends
+MessageUpdated to all room connections, including the editor, with the same
+etag. A later update may make it stale. The SDK returns `{ etag }` as an
+`EditMessageResult`; use `message-updated` to obtain the complete message.
+There is no local echo. Update events may
+arrive before the invocation resolves.
+
+Edits may reorder, repeat or remove references already present anywhere in
+the original message. A reference not in that message is rejected with
+`InvalidMessageReference`; use inline content for a new/replacement attachment.
+The service compares storage types case-insensitively and URIs exactly.
+Replaced attachment references are not automatically deleted from storage.
+After an unsuccessful edit, reload the message to determine its persisted state.
+
+`message-updated` also exposes complete service snapshots for Agent messages
+and stream announcements, without codec reconstruction, so stored attachment
+references are preserved. Agent live deltas still use the existing `message`
+event. Attachment/history preservation and checkpoint handling are described
+above, including automatic checkpoint-based mid-stream recovery.
+
+Successful REST message PATCH also sends MessageUpdated to every room
+connection, with the same committed etag as its REST response. Rejected writes
+do not broadcast. The SDK's `message-updated` event exposes these notifications
+through the same handler; this does not add a REST mutation method.
+
+The spec now marks **MessageDeleted** as Done: a successful REST message delete
+notifies all room connections with `{ conversation, messageId }`; failed deletes
+do not notify. Clients should remove the identified message from their local
+conversation state and ignore it if already absent. Deleting a single item via
+DeleteMessageItem still sends MessageUpdated, not MessageDeleted. The wire
+schema includes MessageDeleted, but the SDK currently only logs it as
+unimplemented: there is no public deletion event or automatic message-state
+removal. Message IDs must be scoped to their conversation when handling deletion.
+
+#### Editing individual message items
+
+```typescript
+const appended = await client.appendMessageItem({
+  conversation, messageId, etag,
+  type: "Text", isAttachment: false, content: { text: "Another item" },
+});
+const updated = await client.updateMessageItem({
+  conversation, messageId, etag: appended.etag, itemIndex: appended.itemIndex,
+  item: { type: "Text", isAttachment: false, content: { text: "Replacement" } },
+});
+const deleted = await client.deleteMessageItem({
+  conversation, messageId, etag: updated.etag, itemIndex: appended.itemIndex,
+});
+```
+
+These operations require the author to be a current room member with
+`room.publish_message`. Each request needs the exact current message etag;
+stale values, `*` and concurrent changes return `MessageETagMismatch`.
+Returned etags can be used for subsequent changes but may become stale.
+The service sends the complete message through `message-updated`, including to
+the calling connection; the SDK does not synthesize a local echo. Notifications
+may arrive before the operation resolves. These operations do not trigger an
+Agent request.
+
+Append preserves existing content and returns the zero-based appended index.
+Top-level text/binary becomes item 0 before appending. Update replaces a complete
+item, treating top-level text/binary as item 0. Delete shifts later items earlier
+without deleting stored attachment data. Out-of-range indices and deleting the
+last item return `InvalidRequest`. Other items and message-level fields remain
+unchanged.
+
+Append item fields are at the request's top level; update uses an `item` wrapper.
+Inline content must match the item's type and contain exactly one of text, binary
+or reference. References can only reuse those already in the original message;
+new attachments must be inline. Metadata validation, attachment externalization
+and storage limits follow editing. After an error, reload before retrying,
+especially for append, to avoid duplicate items.
+
+#### Conditional room updates and conversation listing
+
+```typescript
+const room = await client.refreshRoom(roomId);
+const result = await client.updateRoomProperties({
+  roomId, etag: room.etag, title: "New title",
+  properties: { category: "discussion", optionalValue: null },
+});
+console.log(result.etag);
+// The invoking connection receives no room-updated event; refresh explicitly.
+const fresh = await client.refreshRoom(roomId);
+```
+
+`updateRoomProperties()` returns only the resulting version, not a complete room
+snapshot. It does not update the local cache from the request or returned etag,
+automatically read back state, or synthesize a `room-updated` event. Use
+`refreshRoom()` to fetch canonical state and refresh an eligible cached entry.
+Other connections, including those for the same user, receive actual updates
+through `room-updated`. A returned etag can already be stale after a concurrent
+change. Conflicts and uncertain outcomes require an explicit read and a
+caller-controlled decision to retry; the SDK adds no automatic write retries.
+Service versions that still notify the invoking connection are also supported:
+the normal notification handler updates the cache and emits the event. The
+method itself does not synthesize either; applications must not depend on
+receiving their own write notification.
+
+- `UpdateRoomProperties` requires membership and `room.update_properties`.
+  An omitted or null title is unchanged. Omitted properties are unchanged,
+  null clears them, and an object **replaces the whole properties object**,
+  removing unspecified fields; `{}` stores an empty object. Null-valued fields
+  are stored, not deleted. The replacement JSON must fit in 64 KiB of UTF-16.
+  This is not a shallow merge. Only the canonical room title and properties
+  change; members and default-conversation/topic metadata remain unchanged.
+  The request must include the exact room `etag` from GetRoom or an earlier
+  successful update. A stale value, `*`, or a concurrent change returns
+  RoomETagMismatch without overwriting the room. Even a no-op checks the etag
+  and returns the unchanged version. Success returns `{ etag }`; actual writes
+  send RoomUpdated to all room connections except the caller, whereas
+  no-ops and rejected updates do not.
+- `ListConversations` (plural) is now Done. Its required `parentRoom` selects
+  one active room of which the caller is a member. Missing/null/empty/invalid
+  values are rejected. Results include default and archived conversations but
+  not deleted ones. Flags independently request title, properties (currently
+  null) and an approximate message timestamp (possibly null or lagging). There
+  is no ordering or pagination guarantee. Use `listConversations(parentRoom,
+  options?)`; it returns the service array without updating room or conversation
+  caches. Room membership and parentRoom validation are enforced by the service,
+  not by the local joined-room cache.
+
+Room ETags are opaque versions, not sortable counters. Concurrent notifications
+can arrive out of order and a later write can invalidate an ETag before delivery.
+On RoomETagMismatch, fetch GetRoom again before retrying. Notifications follow
+persistence: delivery failure does not prove the write failed, so reload state.
+
+Use explicit recovery after a room-version conflict or an uncertain write:
+
+```typescript
+const room = await client.refreshRoom(roomId, { withMembers: true });
+console.log(room.etag, room.defaultConversationId, room.properties, room.members);
+// Review the fetched state before explicitly retrying your intended write.
+```
+
+`refreshRoom()` reads GetRoom and returns `RoomSnapshot` with a required etag.
+Unlike `getRoomDetail()`, it also refreshes an existing joined-room cache entry
+when that entry has not changed during the read. Canonical fields replace the
+old snapshot, so omitted properties remove previously cached properties.
+Unrequested member IDs are retained if already cached; requested members
+replace them. No synthetic room or conversation event is emitted.
+
+If a notification, another refresh, leave/rejoin or stop/start changes the
+cache entry while the read is pending, the response does not overwrite that
+entry. Unknown/departed rooms are never added. The method still returns the
+fetched snapshot, which may already be stale; it does not promise a newer
+version than a concurrently received notification. It never sorts etags,
+automatically retries a write, merges a failed write's properties, or assumes
+that a notification delivery error means persistence failed. Read failures
+reject and do not evict cached membership. Use the fetched etag with
+`updateRoomProperties()` only after reviewing the state.
+
+The service now defines history `start` and `end` as **exclusive** bounds.
+Omission, null and an empty string mean unbounded. Non-empty bounds must be
+ASCII decimal IDs without sign, whitespace or leading zeros (except `0`), in
+the range 0 through 18446744073709551615. InvalidRequest identifies an invalid
+field. Both history methods forward these bounds as `startId`/`endId`.
+
+The OpenAPI document models service payloads; the API table above identifies
+the methods exposed by the current ChatClient.
 
 #### Errors
 
@@ -166,7 +788,13 @@ client.off('message', onMsg);
 | `started` | `OnStartedArgs` | `start()` completed successfully — `userId` and `rooms` are populated. |
 | `stopped` | `OnStoppedArgs` | The client transitioned to not-started (explicit `stop()` or transport-driven); `previousState` snapshots its `userId` and `rooms` before it stopped. |
 | `message` | `OnMessageArgs` | New message received (or sent by this client). |
+| `message-updated` | `OnMessageUpdatedArgs` | Complete service message snapshot after an update, including the editor's connection and Agent stream announcements. |
+| `message-checkpoint` | `OnMessageCheckpointArgs` | Persisted Agent stream snapshot identity and etag; use history then dereference for live attachments. |
+| `user-status-updated` | `OnUserStatusUpdatedArgs` | A subscribed user's complete status changed; `status` is `null` when cleared. |
 | `room-joined` | `OnRoomJoinedArgs` | This client joined a room. |
+| `room-updated` | `OnRoomUpdatedArgs` | Complete canonical room snapshot; known cached rooms are updated before listeners run. |
+| `conversation-created` | `OnConversationCreatedArgs` | Conversation identity, stored title, state Normal and roomEtag; chat excludes only the invoking connection. |
+| `conversation-updated` | `OnConversationUpdatedArgs` | REST conversation change, including Normal/Archived/SoftDeleted state and roomEtag; known room versions update before listeners run. |
 | `room-left` | `OnRoomLeftArgs` | This client left a room. |
 | `member-joined` | `OnMemberJoinedArgs` | Another user joined a room this client is in. |
 | `member-left` | `OnMemberLeftArgs` | Another user left a room this client is in. |

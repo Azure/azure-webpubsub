@@ -10,7 +10,7 @@ import {
   agUiCodecKind,
   type AgUiDecodedMessage,
 } from "../src/agUiCodec.js";
-import { AgentMessageReceiver } from "../src/agentMessageReceiver.js";
+import { AgentMessageReceiver, type AgentMessageCheckpoint } from "../src/agentMessageReceiver.js";
 import { ChatClient } from "../src/chatClient.js";
 import type { ChatMessage } from "../src/events.js";
 import { logger } from "../src/logger.js";
@@ -122,11 +122,12 @@ test("agent receiver normalizes live and history into the same decoder input", (
   assert.deepEqual(liveInputs, historyInputs);
 });
 
-test("agent receiver logs and ignores unimplemented checkpoints", () => {
+test("agent receiver publishes checkpoints without replaying deltas and updates subsequent message etags", () => {
   const emissions: ChatMessage[] = [];
-  const receiver = createReceiver(createChatMessage([]), (message) => {
+  const checkpoints: AgentMessageCheckpoint[] = [];
+  const receiver = new AgentMessageReceiver(createChatMessage([]), new AgUiMessageDecoder("42"), (message) => {
     emissions.push(message);
-  });
+  }, (checkpoint) => { checkpoints.push(checkpoint); });
 
   receiver.receiveLive(createLiveItem(0, "hello", {
     [eventTypeTag]: "text_message",
@@ -134,15 +135,168 @@ test("agent receiver logs and ignores unimplemented checkpoints", () => {
   }));
   const emissionCount = emissions.length;
 
-  const { warnings } = captureWarnings(() => receiver.receiveLive({
-      dataType: "json",
-      data: { operation: "MessageCheckPoint", body: { etag: "etag-1" } },
-    } as unknown as GroupStreamMessage));
+  receiver.receiveLive({
+    dataType: "json",
+    data: { operation: "MessageCheckPoint", body: {
+      conversation: { roomId: "room", topicId: "topic", conversationId: "c.room.topic" },
+      messageId: "42", etag: "etag-1",
+    } },
+  } as unknown as GroupStreamMessage);
 
   assert.equal(emissions.length, emissionCount);
-  assert.ok(warnings.some((warning) => warning.includes(
-    "Ignoring unimplemented checkpoint for message '42'.",
-  )));
+  assert.deepEqual(checkpoints, [{
+    kind: "checkpoint", conversation: { roomId: "room", topicId: "topic", conversationId: "c.room.topic" },
+    messageId: "42", etag: "etag-1",
+  }]);
+  receiver.receiveLive(createLiveItem(1, "more", {
+    [eventTypeTag]: "text_message", [streamingStatusTag]: "completed",
+  }));
+  assert.equal(emissions.at(-1)?.etag, "etag-1");
+});
+
+test("live image placeholders retain media fields and item positions without becoming AG-UI text", () => {
+  const messages: ChatMessage[] = [];
+  const receiver = createReceiver(createChatMessage([]), (message) => messages.push(message));
+  receiver.receiveLive(createLiveItem(0, "Before", {
+    [eventTypeTag]: "text_message", [streamingStatusTag]: "completed",
+  }));
+  const image: GroupStreamMessage = {
+    groupName: "room", fromUserId: "agent", dataType: "json",
+    stream: { streamId: "stream", streamSequenceId: 1 },
+    data: { operation: "MessageItem", body: {
+      itemId: 2, data: "", isAttachment: true, contentType: "image/png", fileName: "image.png", size: 68,
+    } },
+  };
+  receiver.receiveLive(image);
+  assert.deepEqual(messages.at(-1)?.content.items?.[2], {
+    type: "Binary", content: {}, isAttachment: true,
+    metadata: { contentType: "image/png", fileName: "image.png", size: 68 },
+  });
+  assert.deepEqual(messages.at(-1)?.content.items?.[1], {}, "Unknown positions must not compress the array");
+  assert.equal((messages.at(-1)?.decodedMessage as AgUiDecodedMessage).delta, undefined, "An image is not a repeated text delta");
+  receiver.receiveLive(createLiveItem(1, "Middle", {
+    [eventTypeTag]: "text_message", [streamingStatusTag]: "completed",
+  }));
+  receiver.receiveLive(createLiveItem(3, "After", {
+    [eventTypeTag]: "text_message", [streamingStatusTag]: "completed",
+  }));
+  const last = messages.at(-1)!;
+  assert.deepEqual(last.content.items?.map((item) => item.type), ["Text", "Text", "Binary", "Text"]);
+  assert.equal(last.content.items?.[2].metadata?.size, 68);
+  assert.equal(last.content.items?.[2].content?.text, undefined);
+  assert.equal((last.decodedMessage as AgUiDecodedMessage).accumulated
+    .filter((event) => event.type === EventType.TEXT_MESSAGE_CONTENT).map((event) => event.delta).join(""),
+  "BeforeMiddleAfter");
+});
+
+test("live binary attachments keep optional or unsupported media metadata without parsing bytes as text", () => {
+  for (const fields of [{}, { fileName: "unknown.bin" }, { contentType: "application/x-unknown", size: 5 }]) {
+    const emitted: ChatMessage[] = [];
+    const receiver = createReceiver(createChatMessage([]), (message) => emitted.push(message));
+    receiver.receiveLive({
+      groupName: "room", fromUserId: "agent", dataType: "json",
+      stream: { streamId: "stream", streamSequenceId: 1 },
+      data: { operation: "MessageItem", body: { itemId: 0, data: "", isAttachment: true, ...fields } },
+    });
+    assert.deepEqual(emitted[0]?.content.items?.[0], {
+      type: "Binary", content: {}, isAttachment: true, metadata: fields,
+    });
+    assert.equal(emitted[0]?.decodedMessage, undefined);
+  }
+});
+
+test("live Text attachments preserve flags and replace custom metadata without dropping media details", () => {
+  const inputs: MessageDecoderInput[] = [];
+  const emitted: ChatMessage[] = [];
+  const receiver = new AgentMessageReceiver(createChatMessage([]), new RecordingDecoder(inputs), (message) => emitted.push(message));
+  const frame: GroupStreamMessage = {
+    groupName: "room", fromUserId: "agent", dataType: "json",
+    stream: { streamId: "stream", streamSequenceId: 1 },
+    data: { operation: "MessageItem", body: { itemId: 0, data: "a", isAttachment: true, metadata: { old: "value" } } },
+  };
+  receiver.receiveLive(frame);
+  receiver.receiveLive(createLiveItem(0, "b", {}));
+  assert.deepEqual(emitted.at(-1)?.content.items?.[0], {
+    type: "Text", content: { text: "ab" }, isAttachment: true, metadata: { custom: {} },
+  });
+  assert.equal(inputs[0].isAttachment, true);
+});
+
+test("history preserves binary attachments, opaque references and original positions while decoding text", async () => {
+  const reference = { storageType: "TABLE", uri: "Opaque/Keep%2FCase" };
+  const items: MessageContentItem[] = [
+    createTextItem("Before", { [eventTypeTag]: "text_message", [streamingStatusTag]: "completed" }),
+    {
+      type: "Binary", isAttachment: true, content: { reference },
+      metadata: { contentType: "image/png", fileName: "image.png", size: 68 },
+    },
+    {
+      type: "Text", isAttachment: true, content: { reference: { storageType: "table", uri: "text-ref" } },
+      metadata: { contentType: "text/plain", fileName: null, size: 5,
+        custom: { [eventTypeTag]: "text_message", [streamingStatusTag]: "completed" } },
+    },
+    createTextItem("After", { [eventTypeTag]: "text_message", [streamingStatusTag]: "completed" }),
+  ];
+  const original = createChatMessage(items);
+  const receiver = createReceiver(original);
+  const loaded: string[] = [];
+  const result = await receiver.receiveHistoryWithAttachments(async (ref) => {
+    loaded.push(ref.uri);
+    return "Loaded";
+  });
+  assert.deepEqual(loaded, ["text-ref"], "Binary media is loaded on demand, not for text replay");
+  assert.deepEqual(result.content.items, items, "Decoding must not replace or compress stored items");
+  assert.deepEqual(original.content.items, items);
+  const events = (result.decodedMessage as AgUiDecodedMessage).accumulated;
+  assert.deepEqual(events.filter((event) => event.type === EventType.TEXT_MESSAGE_START).map((event) => event.messageId),
+    ["42:0", "42:2", "42:3"]);
+  assert.equal(events.filter((event) => event.type === EventType.TEXT_MESSAGE_CONTENT).map((event) => event.delta).join(""),
+    "BeforeLoadedAfter");
+});
+
+test("custom decoders receive binary and external Text attachment identity and metadata", async () => {
+  const inputs: MessageDecoderInput[] = [];
+  const reference = { storageType: "table", uri: "ref" };
+  const items: MessageContentItem[] = [
+    { type: "Binary", isAttachment: true, content: { reference }, metadata: { contentType: "application/octet-stream", size: 4 } },
+    { type: "Text", isAttachment: true, content: { reference }, metadata: { contentType: "text/plain", custom: { key: "value" } } },
+  ];
+  const receiver = new AgentMessageReceiver(createChatMessage(items), new RecordingDecoder(inputs), () => {});
+  await receiver.receiveHistoryWithAttachments(async () => "loaded");
+  assert.deepEqual(inputs, [
+    { messageId: "42", itemId: 0, data: "", metadata: undefined, type: "Binary", isAttachment: true,
+      contentType: "application/octet-stream", size: 4, reference },
+    { messageId: "42", itemId: 1, data: "loaded", metadata: { key: "value" }, isAttachment: true,
+      contentType: "text/plain", reference },
+  ]);
+});
+
+test("unreadable external Text attachments reject replay without mutating stored items", async () => {
+  const items: MessageContentItem[] = [{
+    type: "Text", isAttachment: true, content: { reference: { storageType: "table", uri: "missing" } },
+  }];
+  const receiver = createReceiver(createChatMessage(items));
+  const error = new Error("Attachment read failed");
+  await assert.rejects(() => receiver.receiveHistoryWithAttachments(async () => { throw error; }),
+    (actual: unknown) => actual === error);
+  assert.deepEqual(items[0].content, { reference: { storageType: "table", uri: "missing" } });
+});
+
+test("malformed media metadata and checkpoints for another message are explicitly rejected", () => {
+  const messages: ChatMessage[] = [];
+  const receiver = createReceiver(createChatMessage([]), (message) => messages.push(message));
+  const { warnings } = captureWarnings(() => {
+    for (const body of [
+      { itemId: 0, data: "", isAttachment: "true" },
+      { itemId: 0, data: "", isAttachment: true, size: -1 },
+      { itemId: 0, data: "", isAttachment: true, contentType: 123 },
+    ]) receiver.receiveLive({ dataType: "json", data: { operation: "MessageItem", body } } as unknown as GroupStreamMessage);
+    receiver.receiveLive({ dataType: "json", data: { operation: "MessageCheckPoint", body: {
+      messageId: "another", etag: "v1", conversation: { roomId: "room", topicId: "topic", conversationId: "c.room.topic" },
+    } } } as unknown as GroupStreamMessage);
+  });
+  assert.equal(warnings.length, 4);
+  assert.deepEqual(messages, []);
 });
 
 test("AG-UI codec logs and ignores unknown event types while decoding known items", () => {

@@ -1,4 +1,5 @@
 import type { ChatMessage } from "./events.js";
+import type { ContentItemReference } from "./models.js";
 
 /** Base result produced by a message codec. */
 export interface DecodedMessage {
@@ -17,6 +18,16 @@ export interface MessageDecoderInput {
   readonly itemId: number;
   readonly data: string;
   readonly metadata?: Readonly<Record<string, string>> | null;
+  /** Binary items are not text/event JSON; absent means Text. */
+  readonly type?: "Text" | "Binary";
+  /** Whether this item is an externally persisted attachment. */
+  readonly isAttachment?: boolean;
+  /** Media metadata, separate from the codec's custom metadata map. */
+  readonly contentType?: string | null;
+  readonly fileName?: string | null;
+  readonly size?: number | null;
+  /** Original persisted reference, retained even when text is loaded for decoding. */
+  readonly reference?: ContentItemReference | null;
 }
 
 /** Decodes normalized message items without depending on their delivery source. */

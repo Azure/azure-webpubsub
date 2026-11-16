@@ -33,36 +33,90 @@ export class AgUiMessageCodec implements MessageCodec {
 }
 
 // @public
+export interface AppendMessageItemOptions extends OperationOptions {
+}
+
+// @public
+export interface AppendMessageItemRequest {
+    content: MessageContentItemContentOrReference;
+    conversation: ChatConversation;
+    etag: string;
+    isAttachment: boolean;
+    messageId: string;
+    metadata?: MessageContentItemMetadata | null;
+    type: "Text" | "Binary";
+}
+
+// @public
+export interface AppendMessageItemResult {
+    etag: string;
+    itemIndex: number;
+}
+
+// @public
 export class ChatClient {
     constructor(credential: WebPubSubClientCredential, codecs?: readonly MessageCodec[]);
     addCodec(codec: MessageCodec): void;
     addUserToRoom(roomId: string, userId: string, options?: AddUserToRoomOptions): Promise<void>;
+    appendMessageItem(request: AppendMessageItemRequest, options?: AppendMessageItemOptions): Promise<AppendMessageItemResult>;
     clearCodec(): void;
-    createRoom(title: string, members: string[], options?: CreateRoomOptions): Promise<RoomDetail>;
+    createConversation(roomId: string, options?: CreateConversationOptions): Promise<CreateConversationResult>;
+    createRoom(title?: string, members?: string[], options?: CreateRoomOptions): Promise<RoomDetail>;
+    deleteMessageItem(request: DeleteMessageItemRequest, options?: DeleteMessageItemOptions): Promise<DeleteMessageItemResult>;
+    dereference(request: DereferenceRequest, options?: DereferenceOptions): Promise<DereferenceResult>;
+    editMessage(request: EditMessageRequest, options?: EditMessageOptions): Promise<EditMessageResult>;
+    getCurrentUserProperties(options?: GetCurrentUserPropertiesOptions): Promise<UserProperties>;
+    getCurrentUserStatus(options?: GetCurrentUserStatusOptions): Promise<UserStatus>;
     getRoomDetail(roomId: string, options?: GetRoomDetailOptions): Promise<RoomDetail>;
+    getRoomMembers(roomId: string, options?: GetRoomMembersOptions): Promise<RoomMember[]>;
+    getUserProperties(userId: string, options?: GetUserPropertiesOptions): Promise<UserProperties>;
+    getUserStatus(userId: string, options?: GetUserStatusOptions): Promise<UserStatus>;
     hasJoinedRoom(roomId: string): boolean;
+    leaveRoom(roomId: string, options?: LeaveRoomOptions): Promise<void>;
+    listConversationMessages(conversation: ChatConversation, options?: ListConversationMessagesOptions): PagedAsyncIterableIterator<ChatMessage>;
+    listConversations(parentRoom: string, options?: ListConversationsOptions): Promise<ConversationInfo[]>;
     listRoomMessages(roomId: string, options?: ListRoomMessagesOptions): PagedAsyncIterableIterator<ChatMessage>;
     off(event: "started", listener: (e: OnStartedArgs) => void): void;
     off(event: "stopped", listener: (e: OnStoppedArgs) => void): void;
     off(event: "message", listener: (e: OnMessageArgs) => void): void;
+    off(event: "message-updated", listener: (e: OnMessageUpdatedArgs) => void): void;
+    off(event: "message-checkpoint", listener: (e: OnMessageCheckpointArgs) => void): void;
+    off(event: "user-status-updated", listener: (e: OnUserStatusUpdatedArgs) => void): void;
     off(event: "room-joined", listener: (e: OnRoomJoinedArgs) => void): void;
+    off(event: "room-updated", listener: (e: OnRoomUpdatedArgs) => void): void;
+    off(event: "conversation-created", listener: (e: OnConversationCreatedArgs) => void): void;
+    off(event: "conversation-updated", listener: (e: OnConversationUpdatedArgs) => void): void;
     off(event: "room-left", listener: (e: OnRoomLeftArgs) => void): void;
     off(event: "member-joined", listener: (e: OnMemberJoinedArgs) => void): void;
     off(event: "member-left", listener: (e: OnMemberLeftArgs) => void): void;
     on(event: "started", listener: (e: OnStartedArgs) => void): void;
     on(event: "stopped", listener: (e: OnStoppedArgs) => void): void;
     on(event: "message", listener: (e: OnMessageArgs) => void): void;
+    on(event: "message-updated", listener: (e: OnMessageUpdatedArgs) => void): void;
+    on(event: "message-checkpoint", listener: (e: OnMessageCheckpointArgs) => void): void;
+    on(event: "user-status-updated", listener: (e: OnUserStatusUpdatedArgs) => void): void;
     on(event: "room-joined", listener: (e: OnRoomJoinedArgs) => void): void;
+    on(event: "room-updated", listener: (e: OnRoomUpdatedArgs) => void): void;
+    on(event: "conversation-created", listener: (e: OnConversationCreatedArgs) => void): void;
+    on(event: "conversation-updated", listener: (e: OnConversationUpdatedArgs) => void): void;
     on(event: "room-left", listener: (e: OnRoomLeftArgs) => void): void;
     on(event: "member-joined", listener: (e: OnMemberJoinedArgs) => void): void;
     on(event: "member-left", listener: (e: OnMemberLeftArgs) => void): void;
+    refreshRoom(roomId: string, options?: RefreshRoomOptions): Promise<RoomSnapshot>;
     removeUserFromRoom(roomId: string, userId: string, options?: RemoveUserFromRoomOptions): Promise<void>;
     get rooms(): RoomInfo[];
+    sendMessage(conversation: ChatConversation, content: MessageContent, options?: SendMessageOptions): Promise<SendMessageResult>;
     sendToRoom(roomId: string, message: string, options?: SendToRoomOptions): Promise<SendMessageResult>;
+    setCurrentUserProperties(properties: UserProperties, options?: SetCurrentUserPropertiesOptions): Promise<void>;
+    setCurrentUserStatus(status: UserStatus, options?: SetCurrentUserStatusOptions): Promise<void>;
     static start(clientAccessUrl: string, options?: StartOptions): Promise<ChatClient>;
     static start(credential: WebPubSubClientCredential, options?: StartOptions): Promise<ChatClient>;
     start(options?: StartOptions): Promise<void>;
     stop(): Promise<void>;
+    subscribeUserStatus(userId: string, options?: SubscribeUserStatusOptions): Promise<void>;
+    unsubscribeUserStatus(userId: string, options?: UnsubscribeUserStatusOptions): Promise<void>;
+    updateMessageItem(request: UpdateMessageItemRequest, options?: UpdateMessageItemOptions): Promise<UpdateMessageItemResult>;
+    updateRoomProperties(request: UpdateRoomPropertiesRequest, options?: UpdateRoomPropertiesOptions): Promise<UpdateRoomPropertiesResult>;
     get userId(): string;
 }
 
@@ -70,6 +124,13 @@ export class ChatClient {
 export interface ChatClientSnapshot {
     rooms: RoomInfo[];
     userId: string;
+}
+
+// @public
+export interface ChatConversation {
+    conversationId?: string | null;
+    roomId?: string | null;
+    topicId?: string | null;
 }
 
 // @public
@@ -84,7 +145,35 @@ export interface ChatMessage extends MessageInfo {
 }
 
 // @public
+export interface ContentItemReference {
+    storageType: string;
+    uri: string;
+}
+
+// @public
+export interface ConversationInfo {
+    approximateMessageTimestamp?: string | null;
+    conversationId: string;
+    parentRoom: string;
+    properties?: null;
+    title?: string | null;
+    topicId?: string | null;
+}
+
+// @public
+export interface CreateConversationOptions extends OperationOptions {
+    title?: string | null;
+}
+
+// @public
+export interface CreateConversationResult {
+    conversation: ChatConversation;
+    roomEtag: string;
+}
+
+// @public
 export interface CreateRoomOptions extends OperationOptions {
+    properties?: Record<string, unknown> | null;
     roomId?: string;
 }
 
@@ -97,8 +186,84 @@ export interface DecodedMessage {
 }
 
 // @public
+export interface DeleteMessageItemOptions extends OperationOptions {
+}
+
+// @public
+export interface DeleteMessageItemRequest {
+    conversation: ChatConversation;
+    etag: string;
+    itemIndex: number;
+    messageId: string;
+}
+
+// @public
+export interface DeleteMessageItemResult {
+    etag: string;
+}
+
+// @public
+export interface DereferenceOptions extends OperationOptions {
+}
+
+// @public
+export interface DereferenceRequest {
+    conversation: ChatConversation;
+    messageId: string;
+    reference: ContentItemReference;
+    type: "Text" | "Binary";
+}
+
+// @public
+export interface DereferenceResult {
+    binary?: string | null;
+    downloadUri?: string | null;
+    text?: string | null;
+}
+
+// @public
+export interface EditMessageOptions extends OperationOptions {
+}
+
+// @public
+export interface EditMessageRequest {
+    content: MessageContent;
+    conversation: ChatConversation;
+    etag: string;
+    mentions?: string[] | null;
+    messageId: string;
+    metadata?: Record<string, string> | null;
+    replyTo?: string | null;
+}
+
+// @public
+export interface EditMessageResult {
+    etag: string;
+}
+
+// @public
+export interface GetCurrentUserPropertiesOptions extends OperationOptions {
+}
+
+// @public
+export interface GetCurrentUserStatusOptions extends OperationOptions {
+}
+
+// @public
 export interface GetRoomDetailOptions extends OperationOptions {
     withMembers?: boolean;
+}
+
+// @public
+export interface GetRoomMembersOptions extends OperationOptions {
+}
+
+// @public
+export interface GetUserPropertiesOptions extends OperationOptions {
+}
+
+// @public
+export interface GetUserStatusOptions extends OperationOptions {
 }
 
 // @public
@@ -112,10 +277,25 @@ export const KnownChatErrorCode: {
 };
 
 // @public
-export interface ListRoomMessagesOptions extends OperationOptions {
+export interface LeaveRoomOptions extends OperationOptions {
+}
+
+// @public
+export interface ListConversationMessagesOptions extends OperationOptions {
     endId?: string;
     maxPageSize?: number;
     startId?: string;
+}
+
+// @public
+export interface ListConversationsOptions extends OperationOptions {
+    requireApproximateMessageTimestamp?: boolean;
+    requireProperties?: boolean;
+    requireTitle?: boolean;
+}
+
+// @public
+export interface ListRoomMessagesOptions extends ListConversationMessagesOptions {
 }
 
 // @public
@@ -127,12 +307,16 @@ export interface MessageCodec {
 }
 
 // @public
+export interface MessageContent {
+    binary?: string | null;
+    items?: MessageContentItem[] | null;
+    text?: string | null;
+}
+
+// @public
 export interface MessageContentItem {
     // (undocumented)
-    content?: {
-        text?: string | null;
-        binary?: string | null;
-    };
+    content?: MessageContentItemContentOrReference;
     // (undocumented)
     isAttachment?: boolean;
     // (undocumented)
@@ -142,9 +326,19 @@ export interface MessageContentItem {
 }
 
 // @public
+export interface MessageContentItemContentOrReference {
+    binary?: string | null;
+    reference?: ContentItemReference | null;
+    text?: string | null;
+}
+
+// @public
 export interface MessageContentItemMetadata {
+    contentType?: string | null;
     // (undocumented)
     custom?: Record<string, string> | null;
+    fileName?: string | null;
+    size?: number | null;
 }
 
 // @public
@@ -157,33 +351,53 @@ export interface MessageDecoder {
 
 // @public
 export interface MessageDecoderInput {
+    readonly contentType?: string | null;
     // (undocumented)
     readonly data: string;
+    // (undocumented)
+    readonly fileName?: string | null;
+    readonly isAttachment?: boolean;
     // (undocumented)
     readonly itemId: number;
     // (undocumented)
     readonly messageId: string;
     // (undocumented)
     readonly metadata?: Readonly<Record<string, string>> | null;
+    readonly reference?: ContentItemReference | null;
+    // (undocumented)
+    readonly size?: number | null;
+    readonly type?: "Text" | "Binary";
 }
 
 // @public
 export interface MessageInfo {
     bodyType?: string;
-    content: {
-        text?: string | null;
-        binary?: string | null;
-        items?: MessageContentItem[] | null;
-    };
+    content: MessageContent;
     createdAt?: string;
     createdBy?: string;
     etag?: string | null;
     mentions?: string[] | null;
-    messageBodyType: string;
+    messageBodyType?: string;
     messageId: string;
     metadata?: Record<string, string> | null;
     replyTo?: string | null;
     streamId?: string | null;
+}
+
+// @public
+export interface OnConversationCreatedArgs {
+    conversation: ChatConversation;
+    roomEtag: string;
+    state: "Normal";
+    title: string;
+}
+
+// @public
+export interface OnConversationUpdatedArgs {
+    conversation: ChatConversation;
+    roomEtag: string;
+    state: "Normal" | "Archived" | "SoftDeleted";
+    title: string;
 }
 
 // @public
@@ -202,8 +416,25 @@ export interface OnMemberLeftArgs {
 
 // @public
 export interface OnMessageArgs {
+    conversation?: ChatConversation;
     message: ChatMessage;
     roomId: string;
+}
+
+// @public
+export interface OnMessageCheckpointArgs {
+    conversation: ChatConversation;
+    etag: string;
+    itemIndex?: number | null;
+    // (undocumented)
+    messageId: string;
+    roomId: string;
+    streamId: string;
+}
+
+// @public
+export interface OnMessageUpdatedArgs extends OnMessageArgs {
+    conversation: ChatConversation;
 }
 
 // @public
@@ -218,6 +449,15 @@ export interface OnRoomLeftArgs {
 }
 
 // @public
+export interface OnRoomUpdatedArgs {
+    room: RoomInfo & {
+        etag: string;
+        defaultConversationId: string;
+        properties: Record<string, unknown> | null;
+    };
+}
+
+// @public
 export interface OnStartedArgs {
     userId: string;
 }
@@ -228,8 +468,18 @@ export interface OnStoppedArgs {
 }
 
 // @public
+export interface OnUserStatusUpdatedArgs {
+    status: UserStatus;
+    userId: string;
+}
+
+// @public
 export interface OperationOptions {
     abortSignal?: AbortSignalLike;
+}
+
+// @public
+export interface RefreshRoomOptions extends GetRoomDetailOptions {
 }
 
 // @public
@@ -243,13 +493,32 @@ export interface RoomDetail extends RoomInfo {
 
 // @public
 export interface RoomInfo {
-    properties?: Record<string, never> | null;
+    etag?: string;
+    properties?: Record<string, unknown> | null;
     roomId: string;
     title: string;
 }
 
 // @public
+export interface RoomMember {
+    role: string;
+    userId: string;
+}
+
+// @public
+export interface RoomSnapshot extends RoomDetail {
+    defaultConversationId: string;
+    etag: string;
+}
+
+// @public
+export interface SendMessageOptions extends SendToRoomOptions {
+    metadata?: Record<string, string> | null;
+}
+
+// @public
 export interface SendMessageResult {
+    etag: string;
     messageId: string;
 }
 
@@ -260,14 +529,73 @@ export interface SendToRoomOptions extends OperationOptions {
 }
 
 // @public
+export interface SetCurrentUserPropertiesOptions extends OperationOptions {
+}
+
+// @public
+export interface SetCurrentUserStatusOptions extends OperationOptions {
+}
+
+// @public
 export interface StartOptions extends OperationOptions {
 }
 
 // @public
+export interface SubscribeUserStatusOptions extends OperationOptions {
+}
+
+// @public
+export interface UnsubscribeUserStatusOptions extends OperationOptions {
+}
+
+// @public
+export interface UpdateMessageItemOptions extends OperationOptions {
+}
+
+// @public
+export interface UpdateMessageItemRequest {
+    conversation: ChatConversation;
+    etag: string;
+    item: MessageContentItem;
+    itemIndex: number;
+    messageId: string;
+}
+
+// @public
+export interface UpdateMessageItemResult {
+    etag: string;
+}
+
+// @public
+export interface UpdateRoomPropertiesOptions extends OperationOptions {
+}
+
+// @public
+export interface UpdateRoomPropertiesRequest {
+    etag: string;
+    properties?: Record<string, unknown> | null;
+    roomId: string;
+    title?: string | null;
+}
+
+// @public
+export interface UpdateRoomPropertiesResult {
+    etag: string;
+}
+
+// @public
 export interface UserProfile {
+    properties?: UserProperties;
     roomIds?: string[];
+    status?: NonNullable<UserStatus>;
     userId: string;
 }
+
+// @public
+export type UserProperties = Record<string, unknown>;
+
+// @public
+export type UserStatus = Record<string, unknown> | null;
 
 // (No @packageDocumentation comment for this package)
 

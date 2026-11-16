@@ -1,4 +1,4 @@
-import type { MessageInfo, RoomInfo } from "./models.js";
+import type { MessageInfo, RoomInfo, UserStatus, ChatConversation } from "./models.js";
 import type { DecodedMessage } from "./messageCodec.js";
 
 /**
@@ -49,14 +49,85 @@ export interface OnStoppedArgs {
 export interface OnMessageArgs {
   /** Room the message belongs to. */
   roomId: string;
+  /** Conversation identity, included on service notifications and sendMessage's local echo. */
+  conversation?: ChatConversation;
   /** The message. */
   message: ChatMessage;
+}
+
+/**
+ * Argument of `"message-updated"`, carrying the full service message snapshot.
+ * The snapshot is not reconstructed by a codec and preserves attachment references.
+ */
+export interface OnMessageUpdatedArgs extends OnMessageArgs {
+  /** The conversation containing the updated message. */
+  conversation: ChatConversation;
+}
+
+/** A successfully persisted message-stream checkpoint; not an item delta. */
+export interface OnMessageCheckpointArgs {
+  /** Room containing the persisted message. */
+  roomId: string;
+  /** The message stream's identity. */
+  streamId: string;
+  /** Conversation and message identity to use when reloading history. */
+  conversation: ChatConversation;
+  messageId: string;
+  /** Opaque persisted message version. */
+  etag: string;
+  /** Item position when a checkpoint targets an item; otherwise omitted. */
+  itemIndex?: number | null;
+}
+
+/** Argument of the `"user-status-updated"` event for a subscribed user. */
+export interface OnUserStatusUpdatedArgs {
+  /** Id of the user whose status changed. */
+  userId: string;
+  /** The user's complete current status, or null when cleared. */
+  status: UserStatus;
 }
 
 /** Argument of the `"room-joined"` event listener. Fired when the current client joins a room. */
 export interface OnRoomJoinedArgs {
   /** The room that was joined. */
   room: RoomInfo;
+}
+
+/** Argument of `"room-updated"`, carrying a complete canonical room snapshot. */
+export interface OnRoomUpdatedArgs {
+  /** Updated room; null properties mean none are set, not an omitted patch. */
+  room: RoomInfo & {
+    /** Canonical room version after the write; opaque and not sortable. */
+    etag: string;
+    /** Default conversation identity. */
+    defaultConversationId: string;
+    /** Complete replacement properties, or null when cleared. */
+    properties: Record<string, unknown> | null;
+  };
+}
+
+/** Argument of `"conversation-created"` after chat or REST creates a conversation. */
+export interface OnConversationCreatedArgs {
+  /** The newly created conversation. */
+  conversation: ChatConversation;
+  /** The stored conversation title. */
+  title: string;
+  /** Initial conversation state. */
+  state: "Normal";
+  /** Canonical room version after creation; opaque and not sortable. */
+  roomEtag: string;
+}
+
+/** Argument of `"conversation-updated"` after a REST conversation change. */
+export interface OnConversationUpdatedArgs {
+  /** The changed conversation. */
+  conversation: ChatConversation;
+  /** The stored conversation title. */
+  title: string;
+  /** Current state, including archiving and soft deletion. */
+  state: "Normal" | "Archived" | "SoftDeleted";
+  /** Canonical room version after the change; opaque and not sortable. */
+  roomEtag: string;
 }
 
 /** Argument of the `"room-left"` event listener. Fired when the current client leaves a room. */

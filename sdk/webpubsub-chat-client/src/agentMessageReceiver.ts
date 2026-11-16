@@ -8,7 +8,7 @@ import type {
   MessageDecoder,
   MessageDecoderInput,
 } from "./messageCodec.js";
-import type { MessageContentItem } from "./models.js";
+import type { MessageContentItem, MessageContentItemMetadata, ChatConversation, ContentItemReference } from "./models.js";
 
 /** One normalized agent item emitted by the receiver. */
 interface AgentMessageItem extends MessageDecoderInput {
@@ -20,6 +20,8 @@ export interface AgentMessageCheckpoint {
   readonly kind: "checkpoint";
   readonly messageId: string;
   readonly etag: string;
+  readonly conversation: ChatConversation;
+  readonly itemIndex?: number | null;
 }
 
 type AgentMessageReceiverOutput = AgentMessageItem | AgentMessageCheckpoint;
@@ -34,6 +36,7 @@ export class AgentMessageReceiver {
     number,
     Readonly<Record<string, string>> | null
   >();
+  private readonly _itemsByItemId = new Map<number, MessageContentItem>();
   private _current?: DecodedMessage;
   private _chatMessage: ChatMessage;
 
@@ -41,6 +44,7 @@ export class AgentMessageReceiver {
     chatMessage: ChatMessage,
     private readonly _decoder: MessageDecoder,
     private readonly _emit: EmitChatMessage,
+    private readonly _checkpoint?: (checkpoint: AgentMessageCheckpoint) => boolean | void,
   ) {
     this._chatMessage = chatMessage;
   }
@@ -49,32 +53,57 @@ export class AgentMessageReceiver {
     return this._chatMessage.messageId;
   }
 
-  public receiveLive(message: GroupStreamMessage): void {
+  public receiveLive(message: GroupStreamMessage): boolean {
     const output = readAgentLiveMessage(message, this.messageId);
     if (!output) {
-      return;
+      return false;
     }
     if (output.kind === "checkpoint") {
-      logger.warning(`Ignoring unimplemented checkpoint for message '${this.messageId}'.`);
-      return;
+      if (this._checkpoint?.(output) === false) return false;
+      this._chatMessage = { ...this._chatMessage, etag: output.etag };
+      return true;
     }
-    this._receiveItem({
-      messageId: output.messageId,
-      itemId: output.itemId,
-      data: output.data,
-      metadata: output.metadata,
-    }, true);
+    const { kind: _kind, ...item } = output;
+    this._receiveItem(item, true);
+    return true;
   }
 
   public receiveHistory(): ChatMessage {
-    const content = this._chatMessage.content as unknown as {
-      items?: readonly HistoryAgentItem[] | null;
-    };
-    const items = (content.items ?? []).flatMap((item, itemId): MessageDecoderInput[] => {
-      if (item.type !== undefined && item.type !== "Text") {
+    return this._decodeHistory();
+  }
+
+  public async receiveHistoryWithAttachments(
+    loadText: (reference: ContentItemReference) => Promise<string>,
+  ): Promise<ChatMessage> {
+    const textByItemId = new Map<number, string>();
+    for (const [itemId, item] of (this._chatMessage.content.items ?? []).entries()) {
+      if ((item.type === undefined || item.type === "Text") && item.content?.reference) {
+        textByItemId.set(itemId, await loadText(item.content.reference));
+      }
+    }
+    return this._decodeHistory(textByItemId);
+  }
+
+  public async resumeHistoryWithAttachments(
+    loadText: (reference: ContentItemReference) => Promise<string>,
+  ): Promise<ChatMessage> {
+    const snapshot = await this.receiveHistoryWithAttachments(loadText);
+    for (const [itemId, item] of (this._chatMessage.content.items ?? []).entries()) {
+      this._itemsByItemId.set(itemId, item);
+    }
+    return snapshot;
+  }
+
+  private _decodeHistory(textByItemId = new Map<number, string>()): ChatMessage {
+    const items = (this._chatMessage.content.items ?? []).flatMap((item, itemId): MessageDecoderInput[] => {
+      if (item.type !== undefined && item.type !== "Text" && item.type !== "Binary") {
         logger.warning(
           `Ignoring agent history item '${itemId}' for message '${this.messageId}' with unknown content type '${String(item.type)}'.`,
         );
+        return [];
+      }
+      if (item.content?.reference && item.type !== "Binary" && !textByItemId.has(itemId)) {
+        logger.warning(`Agent history attachment '${itemId}' for message '${this.messageId}' requires text loading.`);
         return [];
       }
       if (
@@ -97,8 +126,12 @@ export class AgentMessageReceiver {
       return [{
         messageId: this.messageId,
         itemId,
-        data: item.content?.text ?? "",
+        data: item.type === "Binary" ? item.content?.binary ?? "" : textByItemId.get(itemId) ?? item.content?.text ?? "",
         metadata: meta,
+        ...(item.type === "Binary" ? { type: item.type } : {}),
+        ...(item.isAttachment !== undefined ? { isAttachment: item.isAttachment } : {}),
+        ...mediaFields(item.metadata),
+        ...(item.content?.reference !== undefined ? { reference: item.content.reference } : {}),
       }];
     });
     for (const item of items) {
@@ -115,7 +148,21 @@ export class AgentMessageReceiver {
     if (item.metadata !== undefined) {
       this._metadataByItemId.set(item.itemId, item.metadata);
     }
-    this._updateChatMessageItems();
+    if (emit) {
+      const previous = this._itemsByItemId.get(item.itemId);
+      const type = item.type ?? previous?.type ?? "Text";
+      this._itemsByItemId.set(item.itemId, {
+        type,
+        content: type === "Binary" ? previous?.content ?? {} : { text: data },
+        metadata: {
+          ...previous?.metadata,
+          ...toContentItemMetadata(this._metadataByItemId.get(item.itemId)),
+          ...mediaFields(item),
+        },
+        isAttachment: item.isAttachment ?? previous?.isAttachment ?? false,
+      });
+      this._updateChatMessageItems();
+    }
 
     const decodedMessages = this._decoder.decode(item);
     const current = decodedMessages.at(-1);
@@ -127,6 +174,11 @@ export class AgentMessageReceiver {
         this._emit(this._createMessage(decoded));
       }
     }
+    if (emit && decodedMessages.length === 0 && this._itemsByItemId.get(item.itemId)?.isAttachment) {
+      this._emit(this._createMessage(
+        this._current === undefined ? undefined : { ...this._current, delta: undefined },
+      ));
+    }
   }
 
   private _createMessage(decodedMessage = this._current): ChatMessage {
@@ -136,14 +188,9 @@ export class AgentMessageReceiver {
   }
 
   private _updateChatMessageItems(): void {
-    const items: MessageContentItem[] = [...this._dataByItemId.entries()]
-      .sort(([left], [right]) => left - right)
-      .map(([itemId, text]) => ({
-        type: "Text",
-        content: { text },
-        metadata: toContentItemMetadata(this._metadataByItemId.get(itemId)),
-        isAttachment: false,
-      }));
+    const lastItemId = Math.max(...this._itemsByItemId.keys());
+    const items = Array.from({ length: lastItemId + 1 }, (_, itemId) =>
+      this._itemsByItemId.get(itemId) ?? this._chatMessage.content.items?.[itemId] ?? {});
     this._chatMessage = {
       ...this._chatMessage,
       content: { items },
@@ -151,33 +198,15 @@ export class AgentMessageReceiver {
   }
 }
 
-interface AgentLiveMessage {
-  itemId: number;
-  data: string;
-  metadata?: Record<string, string> | null;
-}
-
-interface MessageItemNotification {
-  operation: "MessageItem";
-  body: AgentLiveMessage;
-}
-
-interface MessageCheckPointNotification {
-  operation: "MessageCheckPoint";
-  body: {
-    itemIndex?: number | null;
-    etag: string;
-  };
-}
-
-interface HistoryAgentItem {
-  type?: unknown;
-  content?: {
-    text?: unknown;
-  };
-  metadata?: {
-    custom?: unknown;
-  } | null;
+export function readAgentCheckpoint(message: GroupStreamMessage): AgentMessageCheckpoint | undefined {
+  if (!isRecord(message.data) || message.data.operation !== "MessageCheckPoint") return undefined;
+  const body = message.data.body;
+  if (!isRecord(body) || typeof body.messageId !== "string" || body.messageId.length === 0) {
+    logger.warning("Ignoring an Agent checkpoint without a message identity.");
+    return undefined;
+  }
+  const output = readAgentLiveMessage(message, body.messageId);
+  return output?.kind === "checkpoint" ? output : undefined;
 }
 
 function readAgentLiveMessage(
@@ -201,12 +230,24 @@ function readAgentLiveMessage(
   }
   const body = envelope.body;
   if (envelope.operation === "MessageCheckPoint") {
-    if (typeof body.etag !== "string") {
+    if (typeof body.etag !== "string" || body.etag.length === 0
+      || body.messageId !== messageId || !isRecord(body.conversation)
+      || typeof body.conversation.roomId !== "string"
+      || (message.groupName && body.conversation.roomId !== message.groupName)
+      || typeof body.conversation.topicId !== "string"
+      || typeof body.conversation.conversationId !== "string"
+      || (body.itemIndex !== undefined && body.itemIndex !== null
+        && (typeof body.itemIndex !== "number" || !Number.isInteger(body.itemIndex) || body.itemIndex < 0))) {
       logger.warning(`Ignoring malformed agent checkpoint for message '${messageId}'.`);
       return undefined;
     }
-    const checkpoint = (envelope as unknown as MessageCheckPointNotification).body;
-    return { kind: "checkpoint", messageId, ...checkpoint };
+    return {
+      kind: "checkpoint", messageId, etag: body.etag,
+      conversation: {
+        roomId: body.conversation.roomId, topicId: body.conversation.topicId, conversationId: body.conversation.conversationId,
+      },
+      ...(body.itemIndex !== undefined ? { itemIndex: body.itemIndex } : {}),
+    };
   }
   if (envelope.operation !== "MessageItem") {
     logger.warning(
@@ -215,21 +256,38 @@ function readAgentLiveMessage(
     return undefined;
   }
   if (
-    !Number.isInteger(body.itemId)
-    || (body.itemId as number) < 0
+    typeof body.itemId !== "number" || !Number.isInteger(body.itemId)
+    || body.itemId < 0
     || typeof body.data !== "string"
     || (body.metadata !== undefined && body.metadata !== null && !isStringRecord(body.metadata))
+    || (body.isAttachment !== undefined && typeof body.isAttachment !== "boolean")
+    || (body.contentType !== undefined && typeof body.contentType !== "string")
+    || (body.fileName !== undefined && typeof body.fileName !== "string")
+    || (body.size !== undefined && (typeof body.size !== "number" || !Number.isSafeInteger(body.size) || body.size < 0))
   ) {
     logger.warning(`Ignoring malformed agent item for message '${messageId}'.`);
     return undefined;
   }
-  const item = (envelope as unknown as MessageItemNotification).body;
   return {
     kind: "item",
     messageId,
-    itemId: item.itemId,
-    data: item.data,
-    metadata: item.metadata,
+    itemId: body.itemId,
+    data: body.data,
+    metadata: body.metadata,
+    ...(body.isAttachment !== undefined ? { isAttachment: body.isAttachment } : {}),
+    // Final binary attachments carry media fields, not base64 bytes, in live notifications.
+    ...(body.isAttachment === true
+      && (body.contentType !== undefined || body.fileName !== undefined || body.size !== undefined
+        || (body.data === "" && body.metadata == null)) ? { type: "Binary" } : {}),
+    ...mediaFields(body),
+  };
+}
+
+function mediaFields(value?: { contentType?: unknown; fileName?: unknown; size?: unknown } | null): MessageContentItemMetadata {
+  return {
+    ...(typeof value?.contentType === "string" || value?.contentType === null ? { contentType: value.contentType } : {}),
+    ...(typeof value?.fileName === "string" || value?.fileName === null ? { fileName: value.fileName } : {}),
+    ...(typeof value?.size === "number" || value?.size === null ? { size: value.size } : {}),
   };
 }
 
