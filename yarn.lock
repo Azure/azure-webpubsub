@@ -212,7 +212,7 @@
 
 "@azure/identity@4.13.1", "@azure/identity@^4.13.1":
   version "4.13.1"
-  resolved "https://packagefeedproxy.microsoft.io/npm/@azure/identity/-/identity-4.13.1.tgz"
+  resolved "https://registry.yarnpkg.com/@azure/identity/-/identity-4.13.1.tgz#bdc091658baa59a47ee9fbab487a4bb018729bc3"
   integrity sha512-5C/2WD5Vb1lHnZS16dNQRPMjN6oV/Upba+C9nBIs15PmOi6A3ZGs4Lr2u60zw4S04gi+u3cEXiqTVP7M4Pz3kw==
   dependencies:
     "@azure/abort-controller" "^2.0.0"
@@ -251,7 +251,7 @@
 
 "@azure/msal-browser@5.27.0", "@azure/msal-browser@^5.5.0":
   version "5.27.0"
-  resolved "https://packagefeedproxy.microsoft.io/npm/@azure/msal-browser/-/msal-browser-5.27.0.tgz"
+  resolved "https://registry.yarnpkg.com/@azure/msal-browser/-/msal-browser-5.27.0.tgz#796beccdc77e4fc1f073fa63977052cbfc582dd9"
   integrity sha512-i2CKKyuCuOZEBZJiAoFK/viYZAP6CRaqqlkeHl3ViteDHOUE/tkI/Slq1cdGnwhkIB+k1OE0g00QGl9O0gAFNQ==
   dependencies:
     "@azure/msal-common" "16.15.0"
@@ -10345,10 +10345,10 @@ vfile@^6.0.0:
     unist-util-stringify-position "^4.0.0"
     vfile-message "^4.0.0"
 
-vite@7.3.6, "vite@^6.0.0 || ^7.0.0 || ^8.0.0", vite@^7.3.6:
-  version "7.3.6"
-  resolved "https://registry.yarnpkg.com/vite/-/vite-7.3.6.tgz#0547a395e68d3746e9a505f1fd4469fe09b49cc4"
-  integrity sha512-4XP60spRGjSZFf1qYH+dJIkK2znL3zQfl9KkOV9MkkRR/3Dls0dxaBsQPTloEc5BLXWPL9vsOxopxyKoMmDueg==
+vite@7.3.8, "vite@^6.0.0 || ^7.0.0 || ^8.0.0", vite@^7.3.8:
+  version "7.3.8"
+  resolved "https://registry.yarnpkg.com/vite/-/vite-7.3.8.tgz#3ca056297e2bf004fe5a7e40b03c18a7aa133ada"
+  integrity sha512-3tTi78MAKhVk9h+YZVXMQ8POmneJuE97QUPAWtJghHzhH7BAyiqQOC2KZh1DWOsu/USB2cRXhznPByaabvYXfw==
   dependencies:
     esbuild "^0.27.0 || ^0.28.0"
     fdir "^6.5.0"
@@ -10599,10 +10599,10 @@ write-file-atomic@^4.0.2:
     imurmurhash "^0.1.4"
     signal-exit "^3.0.7"
 
-ws@8.23.3, ws@^7.4.5, ws@^8.18.0, ws@~8.18.3, ws@~8.21.0:
-  version "8.23.3"
-  resolved "https://registry.yarnpkg.com/ws/-/ws-8.23.3.tgz#de8dc65285510808b1bd50e0378763d41ebfc74a"
-  integrity sha512-ezVYJPCegmCKBHT601xMRCmEkPIfkpOPwDjbAtrqG2JTYl5BlJgC5EUDoHRCq81oSMoqA0Tr0S4pns1xtL+PSg==
+ws@8.23.2, ws@8.23.3, ws@^7.4.5, ws@^8.18.0, ws@~8.18.3, ws@~8.21.0:
+  version "8.23.2"
+  resolved "https://registry.yarnpkg.com/ws/-/ws-8.23.2.tgz#89f3d8190079bc1ee97e093d4c8954feb5df523b"
+  integrity sha512-k8Zc7HsqpROHbKpQHKLrwhmxCjtQjinQaM0+9KTmMvwl+kKvLKS3DZWvJYcBVcc1bRX0lo9T0zgVwmmclQ9V7g==
 
 wsl-utils@^0.1.0:
   version "0.1.0"
