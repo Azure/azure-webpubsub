@@ -1,5 +1,7 @@
 # Changelog
 
+## [1.0.1-beta.1] - Unreleased
+
 ## [1.0.0] - Unreleased
 
 First stable release of `@azure/web-pubsub-chat-client`.
