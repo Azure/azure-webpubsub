@@ -16,6 +16,9 @@ const debug = debugModule("wps-sio-ext:SIO:Adapter");
 
 const GROUP_DELIMITER = "~";
 
+// OData string literals escape a single quote by doubling it.
+const toODataStringLiteral = (value: string): string => `'${value.replace(/'/g, "''")}'`;
+
 /**
  * Socket.IO Server uses method `io.Adapter(AdapterClass))` to set the adapter. `AdatperClass` is not an instansized object, but a class.
  * The actual adapter is instansized inside server logic.
@@ -126,7 +129,7 @@ error.message = ${e.message}, error = ${e}`);
     const release = await this._getLock(id);
     try {
       const eioSid = this._getEioSid(id);
-      const connectionFilter = `connectionId eq '${eioSid}'`;
+      const connectionFilter = `connectionId eq ${toODataStringLiteral(eioSid)}`;
       const groupNames = Array.from(rooms).map((room) => this._getGroupName(this.nsp.name, room));
 
       debug(`addAll, connectionFilter = "${connectionFilter}", groupNames = "${toString(groupNames)}"`);
@@ -364,30 +367,12 @@ opts = ${toOptionsString(opts)}, error = ${e}`);
    */
   private _buildODataFilter(rooms: Set<string>, excepts?: Set<string> | undefined): string {
     debug("_buildODataFilter");
-    let allowFilter = "";
-    let room_idx = 0,
-      except_idx = 0;
+    const includedRooms = rooms.size === 0 ? [""] : Array.from(rooms);
+    const allowFilter = includedRooms.map((room) => this._buildInGroupFilter(room)).join(" or ");
+    const denyFilter = this._buildODataFilterForExceptsOnly(excepts);
 
-    if (rooms.size === 0) rooms = new Set([""]);
-    for (const room of rooms) {
-      const groupName = this._getGroupName(this.nsp.name, room);
-      allowFilter += `'${groupName}' in groups` + (room_idx === rooms.size - 1 ? "" : " or ");
-      room_idx++;
-    }
-
-    let denyFilter = "";
-    if (excepts) {
-      for (const except of excepts) {
-        const exceptGroupName = this._getGroupName(this.nsp.name, except);
-        denyFilter += `not ('${exceptGroupName}' in groups)` + (except_idx === excepts.size - 1 ? "" : " and ");
-        except_idx++;
-      }
-    }
-
-    let result = "";
-    if (allowFilter.length > 0) {
-      result = allowFilter + (denyFilter.length > 0 ? " and " + denyFilter : "");
-    } else result = denyFilter.length > 0 ? `${denyFilter}` : "";
+    // OData `and` binds tighter than `or`, so both sides must be grouped for the exclusions to apply to every room.
+    const result = denyFilter.length > 0 ? `(${allowFilter}) and (${denyFilter})` : allowFilter;
     debug(`_buildODataFilter result = ${result}`);
     return result;
   }
@@ -399,19 +384,18 @@ opts = ${toOptionsString(opts)}, error = ${e}`);
    */
   private _buildODataFilterForExceptsOnly(excepts?: Set<string> | undefined): string {
     debug("_buildODataFilterForExceptsOnly");
-    let except_idx = 0;
-
-    let denyFilter = "";
-    if (excepts) {
-      for (const except of excepts) {
-        const exceptGroupName = this._getGroupName(this.nsp.name, except);
-        denyFilter += `not ('${exceptGroupName}' in groups)` + (except_idx === excepts.size - 1 ? "" : " and ");
-        except_idx++;
-      }
-    }
+    const denyFilter = excepts
+      ? Array.from(excepts)
+          .map((except) => `not (${this._buildInGroupFilter(except)})`)
+          .join(" and ")
+      : "";
 
     debug(`_buildODataFilterForExceptsOnly result = ${denyFilter}`);
     return denyFilter;
+  }
+
+  private _buildInGroupFilter(room: string): string {
+    return `${toODataStringLiteral(this._getGroupName(this.nsp.name, room))} in groups`;
   }
 
   private _getEioSid(sioSid: string): string {
