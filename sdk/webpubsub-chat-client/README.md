@@ -2,8 +2,6 @@
 
 A client SDK for building chat applications with Azure Web PubSub.
 
-> ⚠️ **Internal Preview**: This package is currently for internal use only and is not ready for production.
-
 ## Installation
 
 ```bash

@@ -1,6 +1,12 @@
 # Changelog
 
-## [1.0.0] - Unreleased
+## [1.1.0-beta.1] - Unreleased
+
+### Bugs Fixed
+
+### Other Changes
+
+## [1.0.0] - 2026-12-18
 
 First stable release of `@azure/web-pubsub-chat-client`.
 
