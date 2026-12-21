@@ -64,6 +64,16 @@ export interface OnMessageUpdatedArgs extends OnMessageArgs {
   conversation: ChatConversation;
 }
 
+/** Argument of `"message-deleted"` after the service deletes a complete message. */
+export interface OnMessageDeletedArgs {
+  /** Room that contained the message. */
+  roomId: string;
+  /** Conversation containing the deleted message; message IDs are conversation-scoped. */
+  conversation: ChatConversation;
+  /** ID of the deleted message. */
+  messageId: string;
+}
+
 /** A successfully persisted message-stream checkpoint; not an item delta. */
 export interface OnMessageCheckpointArgs {
   /** Room containing the persisted message. */

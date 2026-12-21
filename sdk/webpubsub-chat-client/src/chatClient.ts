@@ -31,6 +31,7 @@ import type {
   OnMemberLeftArgs,
   OnMessageArgs,
   OnMessageUpdatedArgs,
+  OnMessageDeletedArgs,
   OnMessageCheckpointArgs,
   OnUserStatusUpdatedArgs,
   OnRoomJoinedArgs,
@@ -69,7 +70,7 @@ import type {
 } from "./options.js";
 import type { AgentMessageReceiver } from "./agentMessageReceiver.js";
 import type { AgentMessageCheckpoint } from "./agentMessageReceiver.js";
-import { AgentStreamRecovery } from "./agentStreamRecovery.js";
+import { AgentStreamRecovery, sameConversation } from "./agentStreamRecovery.js";
 import type { ConversationInfo } from "./models.js";
 import type { ListConversationsOptions } from "./options.js";
 import type {
@@ -149,8 +150,9 @@ class ChatClient {
   /** Creates message receivers and their message-scoped decoders. */
   private readonly _receiverFactory: ReceiverFactory;
   private readonly _codecs: MessageCodec[];
-  private readonly _streamReceivers = new Map<string, AgentMessageReceiver>();
+  private readonly _streamReceivers = new Map<string, { receiver: AgentMessageReceiver; conversation: ChatConversation }>();
   private readonly _agentStreamControllers = new Map<string, AbortController>();
+  private readonly _agentRecoveries = new Map<string, AgentStreamRecovery>();
 
   private readonly _emitter = new EventEmitter();
   private readonly _rooms = new Map<string, WireRoomInfo>();
@@ -227,13 +229,14 @@ class ChatClient {
     if (!this._isStarted && !this._startPromise) return;
     const key = streamCodecKey(stream.groupName, stream.streamId);
     this._agentStreamControllers.get(key)?.abort();
-    const receiver = this._streamReceivers.get(key);
+    const announced = this._streamReceivers.get(key);
     this._streamReceivers.delete(key);
     const controller = new AbortController();
     this._agentStreamControllers.set(key, controller);
     try {
-      await new AgentStreamRecovery(stream, receiver, {
+      const recovery = new AgentStreamRecovery(stream, announced?.receiver, {
         signal: controller.signal,
+        conversation: announced?.conversation,
         loadSnapshot: async (checkpoint, signal) => {
           if (!/^(0|[1-9][0-9]{0,19})$/.test(checkpoint.messageId)
             || BigInt(checkpoint.messageId) > 18446744073709551615n) {
@@ -272,17 +275,21 @@ class ChatClient {
           } satisfies OnMessageArgs);
         },
         checkpoint: (checkpoint) => this.emitAgentCheckpoint(stream.groupName, stream.streamId, checkpoint),
-      }).run();
+      });
+      this._agentRecoveries.set(key, recovery);
+      await recovery.run();
     } catch (error) {
       if (!controller.signal.aborted) {
         logger.warning(`Failed to consume agent group stream '${stream.streamId}': ${error}`);
       }
     } finally {
       if (this._agentStreamControllers.get(key) === controller) {
+        this._agentRecoveries.delete(key);
         this._agentStreamControllers.delete(key);
         this._streamReceivers.delete(key);
       }
       controller.abort();
+      this._agentRecoveries.delete(key);
     }
   }
 
@@ -382,7 +389,7 @@ class ChatClient {
           if (!receiver) {
             break;
           }
-          this._streamReceivers.set(key, receiver);
+          this._streamReceivers.set(key, { receiver, conversation: body.conversation });
           break;
         }
         case "RoomJoined": {
@@ -433,7 +440,25 @@ class ChatClient {
           this.removeRoomFromCache(body.roomId, body.title);
           break;
         }
-        case "MessageDeleted":
+        case "MessageDeleted": {
+          const { conversation, messageId } = data.body;
+          if (!conversation || typeof conversation.roomId !== "string" || !conversation.roomId
+            || typeof messageId !== "string" || !messageId) {
+            logger.warning("Ignoring MessageDeleted notification with missing room or message identity.");
+            break;
+          }
+          for (const [key, announced] of this._streamReceivers) {
+            if (announced.receiver.messageId === messageId && sameConversation(announced.conversation, conversation)) {
+              this._streamReceivers.delete(key);
+            }
+          }
+          for (const [key, recovery] of this._agentRecoveries) {
+            if (recovery.deleteMessage(conversation, messageId)) this._agentStreamControllers.get(key)?.abort();
+          }
+          const event: OnMessageDeletedArgs = { roomId: conversation.roomId, conversation, messageId };
+          this._emitter.emit("message-deleted", event);
+          break;
+        }
         case "RoomClosed":
         case "AddContact":
           logger.warning(`Known notification type ${type} received but not implemented yet.`);
@@ -610,7 +635,7 @@ class ChatClient {
   ): Promise<void> {
     this.ensureStarted();
     await this.invokeWithReturnType<void>(
-      INVOCATION_NAME.SET_CURRENT_USER_PROPERTIES, properties, "json", options,
+      INVOCATION_NAME.SET_CURRENT_USER_PROPERTIES, properties === null ? {} : properties, "json", options,
     );
   }
 
@@ -645,16 +670,18 @@ class ChatClient {
   /**
    * Replace the current user's complete status object.
    *
-   * Requires `user.update_own_info`. Null clears the status; an empty object
-   * is a valid status. The updating connection receives no status notification.
+   * Requires `user.update_own_info`. Null is sent as an empty object for
+   * transport compatibility; it sets an empty status rather than clearing it.
+   * Subsequent reads and notifications contain an empty object, not null.
+   * The updating connection receives no status notification.
    *
-   * @param status - The replacement JSON object, or null to clear it.
+   * @param status - The replacement JSON object; null is normalized to an empty object.
    * @param options - Optional cancellation token.
    */
   public async setCurrentUserStatus(status: UserStatus, options?: SetCurrentUserStatusOptions): Promise<void> {
     this.ensureStarted();
     await this.invokeWithReturnType<void>(
-      INVOCATION_NAME.SET_CURRENT_USER_STATUS, status, "json", options,
+      INVOCATION_NAME.SET_CURRENT_USER_STATUS, status === null ? {} : status, "json", options,
     );
   }
 
@@ -1427,6 +1454,8 @@ class ChatClient {
   public on(event: "message", listener: (e: OnMessageArgs) => void): void;
   /** Subscribe to complete service message updates, including edits and Agent stream announcements. */
   public on(event: "message-updated", listener: (e: OnMessageUpdatedArgs) => void): void;
+  /** Subscribe to complete message deletion; remove by conversation and message ID, ignoring already-absent messages. */
+  public on(event: "message-deleted", listener: (e: OnMessageDeletedArgs) => void): void;
   /** Subscribe to persisted Agent stream checkpoints; reload history before dereferencing live attachments. */
   public on(event: "message-checkpoint", listener: (e: OnMessageCheckpointArgs) => void): void;
   /** Subscribe to status notifications for users subscribed through `subscribeUserStatus()`. */
@@ -1457,6 +1486,8 @@ class ChatClient {
   public off(event: "message", listener: (e: OnMessageArgs) => void): void;
   /** Remove a `message-updated` listener previously registered with `on()`. */
   public off(event: "message-updated", listener: (e: OnMessageUpdatedArgs) => void): void;
+  /** Remove a `message-deleted` listener previously registered with `on()`. */
+  public off(event: "message-deleted", listener: (e: OnMessageDeletedArgs) => void): void;
   /** Remove a `message-checkpoint` listener previously registered with `on()`. */
   public off(event: "message-checkpoint", listener: (e: OnMessageCheckpointArgs) => void): void;
   /** Remove a local status listener; this does not cancel the service subscription. */

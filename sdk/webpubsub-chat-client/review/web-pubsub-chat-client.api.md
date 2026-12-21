@@ -80,6 +80,7 @@ export class ChatClient {
     off(event: "stopped", listener: (e: OnStoppedArgs) => void): void;
     off(event: "message", listener: (e: OnMessageArgs) => void): void;
     off(event: "message-updated", listener: (e: OnMessageUpdatedArgs) => void): void;
+    off(event: "message-deleted", listener: (e: OnMessageDeletedArgs) => void): void;
     off(event: "message-checkpoint", listener: (e: OnMessageCheckpointArgs) => void): void;
     off(event: "user-status-updated", listener: (e: OnUserStatusUpdatedArgs) => void): void;
     off(event: "room-joined", listener: (e: OnRoomJoinedArgs) => void): void;
@@ -93,6 +94,7 @@ export class ChatClient {
     on(event: "stopped", listener: (e: OnStoppedArgs) => void): void;
     on(event: "message", listener: (e: OnMessageArgs) => void): void;
     on(event: "message-updated", listener: (e: OnMessageUpdatedArgs) => void): void;
+    on(event: "message-deleted", listener: (e: OnMessageDeletedArgs) => void): void;
     on(event: "message-checkpoint", listener: (e: OnMessageCheckpointArgs) => void): void;
     on(event: "user-status-updated", listener: (e: OnUserStatusUpdatedArgs) => void): void;
     on(event: "room-joined", listener: (e: OnRoomJoinedArgs) => void): void;
@@ -430,6 +432,13 @@ export interface OnMessageCheckpointArgs {
     messageId: string;
     roomId: string;
     streamId: string;
+}
+
+// @public
+export interface OnMessageDeletedArgs {
+    conversation: ChatConversation;
+    messageId: string;
+    roomId: string;
 }
 
 // @public

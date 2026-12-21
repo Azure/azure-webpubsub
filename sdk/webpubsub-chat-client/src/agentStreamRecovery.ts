@@ -1,7 +1,7 @@
 import type { GroupStream, GroupStreamMessage } from "@azure/web-pubsub-client";
 import { readAgentCheckpoint, type AgentMessageCheckpoint, type AgentMessageReceiver } from "./agentMessageReceiver.js";
 import type { ChatMessage } from "./events.js";
-import type { ContentItemReference } from "./models.js";
+import type { ChatConversation, ContentItemReference } from "./models.js";
 import { logger } from "./logger.js";
 
 interface RecoveryAttempt {
@@ -14,6 +14,7 @@ interface RecoveryAttempt {
 
 interface RecoveryOptions {
   signal: AbortSignal;
+  conversation?: ChatConversation;
   loadSnapshot(checkpoint: AgentMessageCheckpoint, signal: AbortSignal): Promise<ChatMessage>;
   loadText(checkpoint: AgentMessageCheckpoint, reference: ContentItemReference, signal: AbortSignal): Promise<string>;
   createReceiver(message: ChatMessage, checkpoint: AgentMessageCheckpoint): AgentMessageReceiver | undefined;
@@ -28,6 +29,8 @@ export class AgentStreamRecovery {
   private _lastSequence?: number;
   private _identity?: AgentMessageCheckpoint;
   private _ended = false;
+  private _cancel?: () => void;
+  private readonly _deletedMessages: Array<{ conversation: ChatConversation; messageId: string }> = [];
 
   public constructor(
     private readonly _stream: GroupStream,
@@ -37,6 +40,27 @@ export class AgentStreamRecovery {
     this._receiver = receiver;
   }
 
+  public deleteMessage(conversation: ChatConversation, messageId: string): boolean {
+    if (conversation.roomId !== this._stream.groupName) return false;
+    const identity = this._identity ?? (this._receiver && this._options.conversation
+      ? { messageId: this._receiver.messageId, conversation: this._options.conversation } : undefined);
+    if (identity) {
+      if (identity.messageId === messageId && sameConversation(identity.conversation, conversation)) {
+        this._ended = true;
+        this._receiver = undefined;
+        this._cancel?.();
+        return true;
+      }
+    } else {
+      // An unannounced stream cannot be matched until its first checkpoint.
+      if (!this._deletedMessages.some((item) => item.messageId === messageId
+        && sameConversation(item.conversation, conversation))) {
+        this._deletedMessages.push({ conversation, messageId });
+      }
+    }
+    return false;
+  }
+
   public async run(): Promise<void> {
     let finish!: (result: IteratorResult<GroupStreamMessage>) => void;
     const canceled = new Promise<IteratorResult<GroupStreamMessage>>((resolve) => { finish = resolve; });
@@ -44,11 +68,12 @@ export class AgentStreamRecovery {
       this._discardAttempt();
       finish({ done: true, value: undefined });
     };
+    this._cancel = cancel;
     this._options.signal.addEventListener("abort", cancel, { once: true });
     if (this._options.signal.aborted) cancel();
     const iterator = this._stream[Symbol.asyncIterator]();
     try {
-      while (!this._options.signal.aborted) {
+      while (!this._ended && !this._options.signal.aborted) {
         const next = await Promise.race([iterator.next(), canceled]);
         if (next.done || this._options.signal.aborted) break;
         if (this._ended) continue;
@@ -61,6 +86,7 @@ export class AgentStreamRecovery {
       this._ended = true;
       this._discardAttempt();
       this._options.signal.removeEventListener("abort", cancel);
+      this._cancel = undefined;
     }
   }
 
@@ -106,11 +132,18 @@ export class AgentStreamRecovery {
         logger.warning(`Ignoring a checkpoint for another room on stream '${this._stream.streamId}'.`);
         return;
       }
+      if (this._deletedMessages.some((item) => item.messageId === checkpoint.messageId
+        && sameConversation(item.conversation, checkpoint.conversation))) {
+        this._ended = true;
+        this._cancel?.();
+        return;
+      }
       if (this._identity && (checkpoint.messageId !== this._identity.messageId
         || checkpoint.conversation.conversationId !== this._identity.conversation.conversationId)) {
         logger.warning(`Ignoring a checkpoint with mismatched identity on stream '${this._stream.streamId}'.`);
         return;
       }
+
       if (this._receiver && checkpoint.messageId !== this._receiver.messageId) {
         logger.warning(`Ignoring a checkpoint for another message on stream '${this._stream.streamId}'.`);
         return;
@@ -196,4 +229,10 @@ export class AgentStreamRecovery {
       if (this._attempt === attempt) this._attempt = undefined;
     }
   }
+}
+
+export function sameConversation(left: ChatConversation, right: ChatConversation): boolean {
+  if (left.conversationId && right.conversationId) return left.conversationId === right.conversationId;
+  return Boolean(left.roomId && left.topicId
+    && left.roomId === right.roomId && left.topicId === right.topicId);
 }

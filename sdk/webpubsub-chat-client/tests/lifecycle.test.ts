@@ -4,6 +4,7 @@ import { EventEmitter } from "node:events";
 import { InvocationError, type WebPubSubClientCredential, type WebPubSubDataType, type GroupStream, type GroupStreamMessage } from "@azure/web-pubsub-client";
 import { ChatClient, ChatError } from "../src/chatClient.js";
 import type { ConversationInfo, ListConversationsOptions } from "../src/index.js";
+import type { OnMessageDeletedArgs } from "../src/index.js";
 import type { UpdateRoomPropertiesRequest, UpdateRoomPropertiesOptions } from "../src/index.js";
 import type {
   AppendMessageItemRequest, AppendMessageItemResult, AppendMessageItemOptions,
@@ -380,6 +381,16 @@ class FakeWebPubSubClient {
     });
   }
 
+  public emitMessageDeleted(
+    conversation: ChatConversation,
+    messageId: string,
+    route: "server-message" | "group-message" = "group-message",
+  ): void {
+    this.emitter.emit(route, {
+      message: { data: { notificationType: "MessageDeleted", body: { conversation, messageId } } },
+    });
+  }
+
   private emitStopped(): void {
     this.stopping = false;
     this.connectionStopped = true;
@@ -489,28 +500,32 @@ for (const { name, eventName, payload, read } of propertiesGetters) {
   });
 }
 
-test("setCurrentUserProperties sends the complete replacement object, including an empty object", async () => {
+test("setCurrentUserProperties preserves objects and guards null from untyped callers", async () => {
   const fakeClient = new FakeWebPubSubClient();
   const client = createClient(fakeClient);
   await client.start();
   const options = { abortSignal: new AbortController().signal };
-  const properties: UserProperties = { code: "custom", preferences: { tags: ["chat"], enabled: false } };
+  const properties: UserProperties = { code: "custom", preferences: { tags: ["chat"], enabled: false, value: null } };
 
   assert.equal(await client.setCurrentUserProperties(properties, options), undefined);
   assert.equal(await client.setCurrentUserProperties({}), undefined);
+  assert.equal(await Reflect.apply(client.setCurrentUserProperties, client, [null, options]), undefined);
   assert.deepEqual(fakeClient.userPropertiesCalls.map((call) => ({
     eventName: call.eventName, payload: call.payload, dataType: call.dataType,
   })), [
     { eventName: "chat.setCurrentUserProperties", payload: properties, dataType: "json" },
     { eventName: "chat.setCurrentUserProperties", payload: {}, dataType: "json" },
+    { eventName: "chat.setCurrentUserProperties", payload: {}, dataType: "json" },
   ]);
   assert.equal(fakeClient.userPropertiesCalls[0]?.options?.abortSignal, options.abortSignal);
+  assert.equal(fakeClient.userPropertiesCalls[2]?.options?.abortSignal, options.abortSignal);
   await client.stop();
 });
 
 const propertiesOperations = [
   (client: ChatClient) => client.getCurrentUserProperties(),
   (client: ChatClient) => client.setCurrentUserProperties({ nickname: "Alice" }),
+  (client: ChatClient) => Reflect.apply(client.setCurrentUserProperties, client, [null]),
   (client: ChatClient) => client.getUserProperties("bob"),
 ];
 
@@ -580,20 +595,24 @@ for (const { name, eventName, payload, read } of statusGetters) {
   });
 }
 
-test("setCurrentUserStatus sends the replacement object or null without a local echo", async () => {
+test("setCurrentUserStatus normalizes null to an empty object and preserves nested null without a local echo", async () => {
   const fakeClient = new FakeWebPubSubClient();
   const client = createClient(fakeClient);
   await client.start();
   const received: OnUserStatusUpdatedArgs[] = [];
   client.on("user-status-updated", (event) => received.push(event));
   const options = { abortSignal: new AbortController().signal };
-  const statuses: UserStatus[] = [{ code: "busy", nested: { active: true } }, {}, null];
+  const statuses: UserStatus[] = [{ code: "busy", nested: { active: true, value: null } }, {}, null];
   for (const status of statuses) {
     assert.equal(await client.setCurrentUserStatus(status, options), undefined);
   }
   assert.deepEqual(fakeClient.userStatusCalls.map((call) => ({
     eventName: call.eventName, payload: call.payload, dataType: call.dataType,
-  })), statuses.map((payload) => ({ eventName: "chat.setCurrentUserStatus", payload, dataType: "json" })));
+  })), [
+    { eventName: "chat.setCurrentUserStatus", payload: { code: "busy", nested: { active: true, value: null } }, dataType: "json" },
+    { eventName: "chat.setCurrentUserStatus", payload: {}, dataType: "json" },
+    { eventName: "chat.setCurrentUserStatus", payload: {}, dataType: "json" },
+  ]);
   for (const call of fakeClient.userStatusCalls) assert.equal(call.options?.abortSignal, options.abortSignal);
   assert.deepEqual(received, []);
   await client.stop();
@@ -1445,6 +1464,115 @@ test("message-updated exposes complete plain and completed Agent snapshots with 
   assert.equal(updates.length, 2);
 });
 
+test("message-deleted preserves conversation-scoped identity, repeated notifications and listener lifecycle", async () => {
+  const fake = new FakeWebPubSubClient();
+  const client = createClient(fake);
+  const conversation = { roomId: "room1", topicId: "topic1", conversationId: "c.room1.topic1" };
+  const other = { roomId: "room1", topicId: "topic2", conversationId: "c.room1.topic2" };
+  const events: OnMessageDeletedArgs[] = [];
+  const messages: OnMessageArgs[] = [];
+  const updates: OnMessageUpdatedArgs[] = [];
+  const listener = (event: OnMessageDeletedArgs) => events.push(event);
+  client.on("message-deleted", listener);
+  client.on("message", (event) => messages.push(event));
+  client.on("message-updated", (event) => updates.push(event));
+  fake.emitMessageDeleted(conversation, "42");
+  assert.equal(events.length, 0);
+  await client.start();
+  try {
+    fake.emitMessageDeleted(conversation, "42", "server-message");
+    fake.emitMessageDeleted(conversation, "42", "group-message");
+    fake.emitMessageDeleted(other, "42");
+    assert.deepEqual(events, [
+      { roomId: "room1", conversation, messageId: "42" },
+      { roomId: "room1", conversation, messageId: "42" },
+      { roomId: "room1", conversation: other, messageId: "42" },
+    ]);
+    assert.deepEqual(client.rooms, [], "Deletion must not restore unknown room membership");
+    assert.deepEqual(messages, []);
+    assert.deepEqual(updates, []);
+    client.off("message-deleted", listener);
+    fake.emitMessageDeleted(conversation, "42");
+    assert.equal(events.length, 3);
+    client.on("message-deleted", listener);
+  } finally {
+    await client.stop();
+  }
+  fake.emitMessageDeleted(conversation, "42");
+  assert.equal(events.length, 3);
+});
+
+test("message-deleted rejects missing room and message identities", async () => {
+  const fake = new FakeWebPubSubClient();
+  const client = createClient(fake);
+  const events: OnMessageDeletedArgs[] = [];
+  client.on("message-deleted", (event) => events.push(event));
+  await client.start();
+  try {
+    fake.emitMessageDeleted({}, "42");
+    fake.emitMessageDeleted({ roomId: "" }, "42");
+    fake.emitMessageDeleted({ roomId: "room1" }, "");
+    assert.deepEqual(events, []);
+  } finally {
+    await client.stop();
+  }
+});
+
+for (const deletion of ["same-message", "other-conversation", "other-message", "before-stream"] as const) {
+  test(`message-deleted handles an announced Agent stream for ${deletion}`, async () => {
+    const fake = new FakeWebPubSubClient();
+    const client = createClient(fake);
+    const conversation = { roomId: "room1", topicId: "topic1", conversationId: "c.room1.topic1" };
+    const otherConversation = { roomId: "room1", topicId: "topic2", conversationId: "c.room1.topic2" };
+    const messages: OnMessageArgs[] = [];
+    const events: OnMessageDeletedArgs[] = [];
+    let countAtDeletion = 0;
+    client.on("message", (event) => messages.push(event));
+    client.on("message-deleted", (event) => {
+      countAtDeletion = messages.length;
+      events.push(event);
+    });
+    await client.start();
+    const metadata = { "ag-ui.eventType": "text_message", "x-ms-agent-streaming-status": "streaming" };
+    try {
+      fake.emitMessageUpdated(conversation, {
+        messageId: "42", streamId: "stream1", etag: "v1",
+        metadata: { codecKind: "ag-ui-codec-v1" }, content: { items: [] },
+      });
+      if (deletion === "before-stream") fake.emitMessageDeleted(conversation, "42");
+      await fake.emitGroupStream({
+        groupName: "room1", streamId: "stream1", abortSignal: new AbortController().signal,
+        async *[Symbol.asyncIterator](): AsyncGenerator<GroupStreamMessage> {
+          yield {
+            groupName: "room1", fromUserId: "agent", dataType: "json",
+            stream: { streamId: "stream1", streamSequenceId: 1 },
+            data: { operation: "MessageItem", body: { itemId: 0, data: "head", metadata } },
+          };
+          if (deletion !== "before-stream") {
+            fake.emitMessageDeleted(
+              deletion === "other-conversation" ? otherConversation : conversation,
+              deletion === "other-message" ? "43" : "42",
+            );
+          }
+          yield {
+            groupName: "room1", fromUserId: "agent", dataType: "json",
+            stream: { streamId: "stream1", streamSequenceId: 2 },
+            data: { operation: "MessageItem", body: { itemId: 0, data: "tail", metadata } },
+          };
+        },
+      });
+      assert.equal(events.length, 1);
+      if (deletion === "same-message" || deletion === "before-stream") {
+        assert.equal(messages.length, countAtDeletion, "Deleted message must not be re-emitted by its existing receiver");
+      } else {
+        assert.equal(messages.at(-1)?.message.content.items?.[0].content?.text, "headtail");
+      }
+    } finally {
+      await client.stop();
+    }
+  });
+}
+
 test("message-updated announcements preserve the existing Agent stream message path", async () => {
   const fakeClient = new FakeWebPubSubClient();
   const client = createClient(fakeClient);
@@ -1565,7 +1693,7 @@ test("an unannounced Agent stream recovers the checkpoint's exact uint64 message
   }
 });
 
-for (const lifecycle of ["leave-rejoin", "stop-restart", "clear-codecs"] as const) {
+for (const lifecycle of ["leave-rejoin", "stop-restart", "clear-codecs", "message-deleted"] as const) {
   test(`Agent recovery discards a pending read across ${lifecycle}`, async () => {
     const fake = new FakeWebPubSubClient();
     fake.loginResponse = { userId: "alice", roomIds: ["room1"] };
@@ -1604,6 +1732,8 @@ for (const lifecycle of ["leave-rejoin", "stop-restart", "clear-codecs"] as cons
       } else if (lifecycle === "stop-restart") {
         await client.stop();
         await client.start();
+      } else if (lifecycle === "message-deleted") {
+        fake.emitMessageDeleted(conversation, "42");
       } else client.clearCodec();
       assert.equal(fake.historyCalls[0]?.options?.abortSignal?.aborted, true);
       fake.historyDelay.resolve();

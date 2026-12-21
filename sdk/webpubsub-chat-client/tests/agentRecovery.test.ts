@@ -75,8 +75,9 @@ function harness(initial?: ChatMessage) {
     message, new AgUiMessageDecoder(message.messageId),
     (value) => messages.push(value), (value) => { checkpoints.push(value); },
   );
-  const run = new AgentStreamRecovery(stream, initial ? receiver(initial) : undefined, {
+  const recovery = new AgentStreamRecovery(stream, initial ? receiver(initial) : undefined, {
     signal: controller.signal,
+    conversation,
     loadSnapshot: async (cp, signal) => {
       const result = new Deferred<ChatMessage>();
       reads.push({ checkpoint: cp, signal, result });
@@ -86,8 +87,9 @@ function harness(initial?: ChatMessage) {
     createReceiver: (message) => receiver(message),
     emit: (message) => messages.push(message),
     checkpoint: (cp) => { checkpoints.push(cp); },
-  }).run();
-  return { stream, controller, messages, checkpoints, reads, textReads, run };
+  });
+  const run = recovery.run();
+  return { stream, controller, messages, checkpoints, reads, textReads, recovery, run };
 }
 
 test("mid-stream recovery ignores pre-checkpoint text and replays only post-checkpoint deltas onto the snapshot", async () => {
@@ -241,6 +243,32 @@ test("Close and transport end before a checkpoint do not request history or emit
     assert.deepEqual(h.reads, []);
     assert.deepEqual(h.messages, []);
   }
+});
+
+test("deletion before an unannounced stream's first checkpoint prevents recovery of that message", async () => {
+  const h = harness();
+  h.stream.push(item(5, "partial"));
+  await tick();
+  h.recovery.deleteMessage(conversation, "42");
+  h.stream.push(checkpoint(6));
+  h.stream.push(item(7, "must not recover"));
+  h.stream.push(null);
+  await h.run;
+  assert.deepEqual(h.reads, []);
+  assert.deepEqual(h.messages, []);
+});
+
+test("an unannounced stream is not discarded for deletion in another conversation", async () => {
+  const h = harness();
+  h.recovery.deleteMessage({ roomId: "room", topicId: "other", conversationId: "c.room.other" }, "42");
+  h.stream.push(checkpoint(5));
+  await tick();
+  h.reads[0].result.resolve(snapshot("keep"));
+  await tick();
+  h.stream.push(item(6, "tail"));
+  h.stream.push(null);
+  await h.run;
+  assert.equal(h.messages.at(-1)?.content.items?.[0].content?.text, "keeptail");
 });
 
 test("normal stream end lets an already started snapshot read finish and replay buffered data", async () => {

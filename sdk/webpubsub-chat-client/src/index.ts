@@ -38,6 +38,7 @@ export type {
   ChatClientSnapshot,
   OnMessageArgs,
   OnMessageUpdatedArgs,
+  OnMessageDeletedArgs,
   OnMessageCheckpointArgs,
   OnUserStatusUpdatedArgs,
   OnRoomJoinedArgs,

@@ -89,7 +89,7 @@ new ChatClient(credential: WebPubSubClientCredential)
 | `setCurrentUserProperties(properties, options?)` | Replace the current user's complete properties object. Requires `user.update_own_info`; pass `{}` to clear all properties. |
 | `getUserProperties(userId, options?)` | Fetch another user's properties. No special user permission is required. |
 | `getCurrentUserStatus(options?)` | Fetch the current user's status object, or `null` when unset. |
-| `setCurrentUserStatus(status, options?)` | Replace the current user's complete status. Requires `user.update_own_info`; `null` clears it. |
+| `setCurrentUserStatus(status, options?)` | Replace the current user's complete status. Requires `user.update_own_info`; `null` is sent as `{}` (empty status, not cleared/unset). |
 | `getUserStatus(userId, options?)` | Fetch another user's status object, or `null` when unset. No special user permission is required. |
 | `subscribeUserStatus(userId, options?)` | Subscribe this connection to an existing user's status updates. |
 | `unsubscribeUserStatus(userId, options?)` | Idempotently remove this connection's status subscription for a user. |
@@ -296,8 +296,11 @@ a type-level contract: ChatClient does not currently expose a cached login
 profile. Use the user properties/status methods below to fetch current values.
 
 User status (`UserStatus`) is a free-form JSON object or `null`. Reads go to
-the service, and writes replace the complete object. An empty object is a
-valid status; only `null` clears it.
+the service, and writes replace the complete object. For transport compatibility,
+`setCurrentUserStatus(null)` sends `{}`: it replaces the status with an empty
+object, **not** an unset/cleared status. Subsequent reads and status notifications
+contain `{}`, not `null`. Nested null values in a supplied object are preserved.
+Reads and incoming notifications still preserve service-returned `null`.
 
 ```typescript
 import type { OnUserStatusUpdatedArgs } from "@azure/web-pubsub-chat-client";
@@ -309,7 +312,7 @@ client.on("user-status-updated", onStatus);
 await client.subscribeUserStatus("bob");
 const status = await client.getUserStatus("bob");
 await client.setCurrentUserStatus({ activity: "busy" });
-await client.setCurrentUserStatus(null);
+await client.setCurrentUserStatus(null); // Sends {}; does not clear to null.
 await client.unsubscribeUserStatus("bob");
 client.off("user-status-updated", onStatus);
 ```
@@ -321,13 +324,12 @@ to the connection; subscribe again after stop/start. The connection performing
 a status update is excluded from that update's notification, even if it is
 subscribed to its own user. The SDK does not synthesize a local status event.
 
-**Known transport limitation:** the current `@azure/web-pubsub-client` dependency
-omits top-level JSON `null` invocation payloads and discards JSON `null`
-invocation responses. Until the upstream fix is available, clearing status
-with `setCurrentUserStatus(null)` and reading an unset status cannot be relied
-on to complete correctly. The Chat SDK retains the specified `null` API
-contract without a protocol workaround. Nested `status: null` notification
-fields are not affected by this top-level payload issue.
+**Transport compatibility:** `@azure/web-pubsub-client@1.2.0` preserves top-level
+JSON `null` responses, so reading an unset status works, but its invocation
+serializer still omits top-level `null` request payloads. Normalizing null to
+`{}` in the status setter avoids that request path and intentionally differs
+from the service's true null-clear semantics. This SDK method currently cannot
+clear status to service-side null.
 
 Include mentions or a reply target in the same options object:
 
@@ -601,14 +603,31 @@ connection, with the same committed etag as its REST response. Rejected writes
 do not broadcast. The SDK's `message-updated` event exposes these notifications
 through the same handler; this does not add a REST mutation method.
 
-The spec now marks **MessageDeleted** as Done: a successful REST message delete
-notifies all room connections with `{ conversation, messageId }`; failed deletes
-do not notify. Clients should remove the identified message from their local
-conversation state and ignore it if already absent. Deleting a single item via
-DeleteMessageItem still sends MessageUpdated, not MessageDeleted. The wire
-schema includes MessageDeleted, but the SDK currently only logs it as
-unimplemented: there is no public deletion event or automatic message-state
-removal. Message IDs must be scoped to their conversation when handling deletion.
+#### Message deletion notifications
+
+A successful REST message delete notifies room connections. Subscribe with
+`on("message-deleted", listener)`; `OnMessageDeletedArgs` contains
+`{ roomId, conversation, messageId }`. Remove the message from your application
+state using its conversation identity and message ID; ignore an already-absent
+message. Repeated service notifications are forwarded, not deduplicated against
+an SDK message cache. Unregister with `off("message-deleted", listener)`.
+
+```typescript
+client.on("message-deleted", ({ conversation, messageId }) => {
+  // Remove messageId from this conversation's UI state, if present.
+  console.log("Message deleted", conversation.conversationId, messageId);
+});
+```
+
+The SDK stops matching announced or active Agent streams and pending recovery
+reads before emitting the deletion event, so their late results cannot restore
+that message. Other conversations' messages with the same ID are unaffected.
+An active stream without an identity waits until its checkpoint to match a
+previously observed deletion. Room membership/cache is unchanged.
+
+Failed REST deletes do not notify. `deleteMessageItem()` removes only one item
+and continues to emit `message-updated`, not `message-deleted`. This notification
+support does not add a `chat.deleteMessage` invocation or REST mutation helper.
 
 #### Editing individual message items
 
@@ -789,6 +808,7 @@ client.off('message', onMsg);
 | `stopped` | `OnStoppedArgs` | The client transitioned to not-started (explicit `stop()` or transport-driven); `previousState` snapshots its `userId` and `rooms` before it stopped. |
 | `message` | `OnMessageArgs` | New message received (or sent by this client). |
 | `message-updated` | `OnMessageUpdatedArgs` | Complete service message snapshot after an update, including the editor's connection and Agent stream announcements. |
+| `message-deleted` | `OnMessageDeletedArgs` | Deleted message identity (`roomId`, `conversation`, `messageId`); remove idempotently from application state. |
 | `message-checkpoint` | `OnMessageCheckpointArgs` | Persisted Agent stream snapshot identity and etag; use history then dereference for live attachments. |
 | `user-status-updated` | `OnUserStatusUpdatedArgs` | A subscribed user's complete status changed; `status` is `null` when cleared. |
 | `room-joined` | `OnRoomJoinedArgs` | This client joined a room. |
