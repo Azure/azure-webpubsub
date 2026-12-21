@@ -299,6 +299,74 @@ test("malformed media metadata and checkpoints for another message are explicitl
   assert.deepEqual(messages, []);
 });
 
+test("Agent receiver rejects an item ID beyond the storage-derived bound without retaining its content", () => {
+  const emitted: ChatMessage[] = [];
+  const inputs: MessageDecoderInput[] = [];
+  const receiver = new AgentMessageReceiver(createChatMessage([]), new RecordingDecoder(inputs), (message) => emitted.push(message));
+  const { warnings } = captureWarnings(() => {
+    assert.equal(receiver.receiveLive(createLiveItem(65536, "out of range", {})), false);
+  });
+  assert.equal(warnings.length, 1);
+  assert.equal(inputs.length, 0);
+  assert.equal(emitted.length, 0);
+  receiver.receiveLive({
+    groupName: "room", fromUserId: "agent", dataType: "json",
+    stream: { streamId: "stream", streamSequenceId: 2 },
+    data: { operation: "MessageItem", body: { itemId: 0, data: "", isAttachment: true, contentType: "image/png" } },
+  });
+  assert.equal(emitted.at(-1)?.content.items?.length, 1, "An invalid index must not pollute receiver state");
+});
+
+test("Agent receiver accepts the largest bounded index and preserves dense item positions", () => {
+  const emitted: ChatMessage[] = [];
+  const receiver = createReceiver(createChatMessage([]), (message) => emitted.push(message));
+  assert.equal(receiver.receiveLive(createLiveItem(65535, "last", {
+    [eventTypeTag]: "text_message", [streamingStatusTag]: "completed",
+  })), true);
+  const content = emitted.at(-1)?.content.items;
+  assert.equal(content?.length, 65536);
+  assert.deepEqual(content?.[0], {});
+  assert.deepEqual(content?.[65534], {});
+  assert.equal(content?.[65535].content?.text, "last");
+  assert.equal(receiver.receiveLive(createLiveItem(0, "first", {
+    [eventTypeTag]: "text_message", [streamingStatusTag]: "completed",
+  })), true);
+  assert.equal(emitted.at(-1)?.content.items?.[0].content?.text, "first");
+  assert.equal(emitted.at(-1)?.content.items?.[65535].content?.text, "last");
+});
+
+test("Agent receiver rejects unsafe and invalid-array-length item IDs before decoding", () => {
+  const inputs: MessageDecoderInput[] = [];
+  const receiver = new AgentMessageReceiver(createChatMessage([]), new RecordingDecoder(inputs), () => {
+    assert.fail("Invalid indexes must not emit messages");
+  });
+  const { warnings } = captureWarnings(() => {
+    for (const itemId of [2 ** 32, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER + 1, -1, 0.5, Infinity, NaN]) {
+      assert.equal(receiver.receiveLive(createLiveItem(itemId, "invalid", {})), false);
+    }
+  });
+  assert.equal(warnings.length, 7);
+  assert.equal(inputs.length, 0);
+});
+
+test("oversized Agent history is rejected before attachment reads or decoder state can seed dense live arrays", async () => {
+  const inputs: MessageDecoderInput[] = [];
+  const item: MessageContentItem = {
+    type: "Text", isAttachment: true,
+    content: { reference: { storageType: "table", uri: "reference" } },
+  };
+  const message = createChatMessage(Array<MessageContentItem>(65537).fill(item));
+  const receiver = new AgentMessageReceiver(message, new RecordingDecoder(inputs), () => {});
+  assert.throws(() => receiver.receiveHistory(), /65536-item recovery limit/);
+  let loaded = false;
+  await assert.rejects(() => receiver.resumeHistoryWithAttachments(async () => {
+    loaded = true;
+    return "must not read";
+  }), /65536-item recovery limit/);
+  assert.equal(loaded, false);
+  assert.equal(inputs.length, 0);
+});
+
 test("AG-UI codec logs and ignores unknown event types while decoding known items", () => {
   const message = createChatMessage([
     createTextItem("ignored", { [eventTypeTag]: "FUTURE_EVENT" }),

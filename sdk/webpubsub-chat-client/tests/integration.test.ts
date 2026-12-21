@@ -223,7 +223,7 @@ test("create room with multiple users", { timeout: LONG_TEST_TIMEOUT }, async (t
 });
 
 test("admin adds multiple users to a group", { timeout: LONG_TEST_TIMEOUT }, async (t) => {
-  let chats;
+  let chats: ChatClient[] | undefined;
   try {
     chats = await getMultipleClients(3);
     const createdRoom = await chats[0].createRoom("ut-room", []);
@@ -243,7 +243,7 @@ test("admin adds multiple users to a group", { timeout: LONG_TEST_TIMEOUT }, asy
 
     // client 0..n-1 send message, should be received by all others
     for (let i = 1; i < chats.length; i++) {
-      const sentMsgId = (await chats[i].sendToRoom(createdRoom.roomId, `Hello from chat${i}`)).messageId;
+      const sentMsgId: string = (await chats[i].sendToRoom(createdRoom.roomId, `Hello from chat${i}`)).messageId;
       assert.equal(sentMsgId, i.toString(), `sent message id should be ${i} but got ${sentMsgId}`);
     }
 

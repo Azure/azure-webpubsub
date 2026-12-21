@@ -10,6 +10,9 @@ import type {
 } from "./messageCodec.js";
 import type { MessageContentItem, MessageContentItemMetadata, ChatConversation, ContentItemReference } from "./models.js";
 
+// Each stored item occupies at least one byte of the service's 65536-byte content body.
+const maxAgentItemCount = 65536;
+
 /** One normalized agent item emitted by the receiver. */
 interface AgentMessageItem extends MessageDecoderInput {
   readonly kind: "item";
@@ -75,6 +78,7 @@ export class AgentMessageReceiver {
   public async receiveHistoryWithAttachments(
     loadText: (reference: ContentItemReference) => Promise<string>,
   ): Promise<ChatMessage> {
+    this._validateHistoryItemCount();
     const textByItemId = new Map<number, string>();
     for (const [itemId, item] of (this._chatMessage.content.items ?? []).entries()) {
       if ((item.type === undefined || item.type === "Text") && item.content?.reference) {
@@ -95,6 +99,7 @@ export class AgentMessageReceiver {
   }
 
   private _decodeHistory(textByItemId = new Map<number, string>()): ChatMessage {
+    this._validateHistoryItemCount();
     const items = (this._chatMessage.content.items ?? []).flatMap((item, itemId): MessageDecoderInput[] => {
       if (item.type !== undefined && item.type !== "Text" && item.type !== "Binary") {
         logger.warning(
@@ -188,13 +193,20 @@ export class AgentMessageReceiver {
   }
 
   private _updateChatMessageItems(): void {
-    const lastItemId = Math.max(...this._itemsByItemId.keys());
+    let lastItemId = -1;
+    for (const itemId of this._itemsByItemId.keys()) lastItemId = Math.max(lastItemId, itemId);
     const items = Array.from({ length: lastItemId + 1 }, (_, itemId) =>
       this._itemsByItemId.get(itemId) ?? this._chatMessage.content.items?.[itemId] ?? {});
     this._chatMessage = {
       ...this._chatMessage,
       content: { items },
     };
+  }
+
+  private _validateHistoryItemCount(): void {
+    if ((this._chatMessage.content.items?.length ?? 0) > maxAgentItemCount) {
+      throw new RangeError(`Agent message '${this.messageId}' exceeds the ${maxAgentItemCount}-item recovery limit.`);
+    }
   }
 }
 
@@ -256,8 +268,8 @@ function readAgentLiveMessage(
     return undefined;
   }
   if (
-    typeof body.itemId !== "number" || !Number.isInteger(body.itemId)
-    || body.itemId < 0
+    typeof body.itemId !== "number" || !Number.isSafeInteger(body.itemId)
+    || body.itemId < 0 || body.itemId >= maxAgentItemCount
     || typeof body.data !== "string"
     || (body.metadata !== undefined && body.metadata !== null && !isStringRecord(body.metadata))
     || (body.isAttachment !== undefined && typeof body.isAttachment !== "boolean")

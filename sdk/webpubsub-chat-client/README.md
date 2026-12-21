@@ -239,13 +239,23 @@ removed before the `"room-left"` listener runs; the event fires once even if
 the service also sends a RoomLeft notification. If the room is not cached,
 the request still goes to the service, but no local event is synthesized.
 Invocation failure alone does not remove cached membership or emit an event.
+Fallback cleanup after `leaveRoom()` or self-removal applies only to the
+membership captured before the invocation. If a RoomLeft followed by RoomJoined,
+a new join, or a session restart occurs while the request is pending, the old
+response does not evict the new membership, cancel its Agent streams, or emit a
+second room-left. Room-property updates and refreshes alone do not count as a
+new membership and do not suppress a valid fallback leave.
 
 The current spec also sends RoomLeft during room deletion. That best-effort
 notification can precede cleanup and be duplicated on retries. Refresh the
 room list on reconnect and use both roomId and defaultConversationId to
-distinguish a recreated room. The SDK currently removes cached rooms by roomId
-only and its `room-left` event omits defaultConversationId; recreation-aware
-notification handling remains an alignment task.
+distinguish a recreated room. Before removing cached membership or canceling
+Agent streams, the SDK requires the notification's defaultConversationId to
+match the cached room. Delayed notifications for an older incarnation and
+duplicates for an already-removed room are ignored. Missing/empty default
+conversation identities are logged and ignored rather than removing by roomId
+alone. Explicit `leaveRoom()` and self-removal retain their existing behavior.
+The public `room-left` event still contains roomId and title only.
 
 Listen for canonical room updates with `room-updated`:
 
@@ -453,6 +463,13 @@ AG-UI event. In that case `decodedMessage.delta` is undefined, not a repeated
 text delta. Unknown positions in a partially observed stream are empty item
 placeholders rather than compressed indexes.
 
+Before allocating live item placeholders, the SDK requires itemId to be a safe
+integer in the range 0 through 65535. This is a conservative defensive bound
+derived from the service's 65536-byte stored content body (each persisted item
+requires at least one byte), not a new service item-count contract. Larger IDs
+are logged and ignored before changing receiver or decoder state. History with
+more than 65536 items is rejected before attachment loading or recovery seeding.
+
 Wait for `message-checkpoint` before loading a live image:
 
 ```typescript
@@ -508,7 +525,10 @@ generation is already in progress:
 Recovery uses the checkpoint's exact message ID (without converting uint64 IDs
 to JavaScript numbers) to query history. External Text attachments are loaded
 for codec reconstruction; Binary references and their metadata are preserved
-without downloading image bytes. The recovered baseline is emitted through
+without downloading image bytes. Internal recovery reads, including Text
+attachment loading, can run during room hydration in `start()`; the public
+`dereference()` method still requires `start()` to have completed.
+The recovered baseline is emitted through
 `message` with `decodedMessage.delta` undefined, followed by new live updates
 for the same message. Reconcile by conversation/message identity rather than
 appending a new UI message for every emission. Recovery does not synthesize a
@@ -525,7 +545,9 @@ The buffer is limited to 1024 frames and 4 MiB of UTF-16 serialized payload
 accounting. A failed read, unsupported codec, timeout or buffer overflow is
 logged; the SDK waits for a later checkpoint rather than applying uncertain
 content. Leave, stop/restart and clearing codecs cancel pending recovery and
-discard late results. Close/end before a checkpoint does not expose partial
+discard late results. When a handler for the same room/stream is replaced,
+the old handler's cleanup cannot remove the active replacement's recovery.
+Close/end before a checkpoint does not expose partial
 text; a normal stream end can still finish an already-started snapshot read.
 Close error codes and transport failures are logged, not exposed as a new
 public lifecycle event.

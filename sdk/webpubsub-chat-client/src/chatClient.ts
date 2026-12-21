@@ -156,6 +156,8 @@ class ChatClient {
 
   private readonly _emitter = new EventEmitter();
   private readonly _rooms = new Map<string, WireRoomInfo>();
+  // Membership tokens survive metadata refreshes but not joins or session resets.
+  private readonly _roomMemberships = new Map<string, object>();
   private _conversationIds = new Set<string>();
   private _userId: string | undefined;
   private _isStarted = false;
@@ -259,7 +261,7 @@ class ChatClient {
           return message;
         },
         loadText: async (checkpoint, reference, signal) => {
-          const loaded = await this.dereference({
+          const loaded = await this.dereferenceCore({
             conversation: checkpoint.conversation, messageId: checkpoint.messageId, type: "Text", reference,
           }, { abortSignal: signal });
           if (typeof loaded.text !== "string") {
@@ -289,7 +291,6 @@ class ChatClient {
         this._streamReceivers.delete(key);
       }
       controller.abort();
-      this._agentRecoveries.delete(key);
     }
   }
 
@@ -298,6 +299,7 @@ class ChatClient {
       if (roomId === undefined || key.startsWith(`${roomId}\u0000`)) {
         controller.abort();
         this._agentStreamControllers.delete(key);
+        this._agentRecoveries.delete(key);
       }
     }
     for (const key of this._streamReceivers.keys()) {
@@ -399,7 +401,7 @@ class ChatClient {
             this.cancelAgentStreams(roomInfo.roomId);
           }
           // Add to _rooms first so listeners can use listRoomMessages
-          this._rooms.set(roomInfo.roomId, roomInfo);
+          this.cacheRoomMembership(roomInfo.roomId, roomInfo);
           const event: OnRoomJoinedArgs = { room: roomInfo };
           this._emitter.emit("room-joined", event);
           break;
@@ -437,6 +439,11 @@ class ChatClient {
         // self left a specific room
         case "RoomLeft": {
           const body = data.body as RoomLeftNotificationBody;
+          if (typeof body.defaultConversationId !== "string" || !body.defaultConversationId) {
+            logger.warning("Ignoring RoomLeft notification without a default conversation identity.");
+            break;
+          }
+          if (this._rooms.get(body.roomId)?.defaultConversationId !== body.defaultConversationId) break;
           this.removeRoomFromCache(body.roomId, body.title);
           break;
         }
@@ -590,7 +597,7 @@ class ChatClient {
       this._userId = loginResponse.userId;
       this._conversationIds = conversationIds;
       roomInfos.forEach(({ roomId, roomInfo }) => {
-        this._rooms.set(roomId, roomInfo);
+        this.cacheRoomMembership(roomId, roomInfo);
       });
       this._isStarted = true;
       const startedEvent: OnStartedArgs = { userId: loginResponse.userId };
@@ -866,6 +873,13 @@ class ChatClient {
     options?: DereferenceOptions,
   ): Promise<DereferenceResult> {
     this.ensureStarted();
+    return this.dereferenceCore(request, options);
+  }
+
+  private async dereferenceCore(
+    request: DereferenceRequest,
+    options?: DereferenceOptions,
+  ): Promise<DereferenceResult> {
     return this.invokeWithReturnType<DereferenceResult>(
       INVOCATION_NAME.DEREFERENCE,
       {
@@ -1157,7 +1171,7 @@ class ChatClient {
       "json",
       options,
     );
-    this._rooms.set(roomInfo.roomId, roomInfo);
+    this.cacheRoomMembership(roomInfo.roomId, roomInfo);
     const event: OnRoomJoinedArgs = { room: roomInfo };
     this._emitter.emit("room-joined", event);
     return roomInfo;
@@ -1226,19 +1240,26 @@ class ChatClient {
   /**
    * Leave a room as the current user using the dedicated leave operation.
    *
-   * On success the room is removed from the local cache. A cached room emits
-   * `"room-left"` once, whether the service notification arrives before or
-   * after the invocation response.
+   * On success the original cached membership is removed if it is still current.
+   * It emits `"room-left"` once, whether the service notification arrives before
+   * or after the response. A subsequent join or session restart is not removed
+   * by the old response; metadata refreshes do not change membership identity.
    *
    * @param roomId - The room to leave.
    * @param options - Optional cancellation token.
    */
   public async leaveRoom(roomId: string, options?: LeaveRoomOptions): Promise<void> {
     this.ensureStarted();
+    const membership = this._roomMemberships.get(roomId);
     await this.invokeWithReturnType<void>(
       INVOCATION_NAME.LEAVE_ROOM, { roomId }, "json", options,
     );
-    this.removeRoomFromCache(roomId);
+    if (membership && this._roomMemberships.get(roomId) === membership) this.removeRoomFromCache(roomId);
+  }
+
+  private cacheRoomMembership(roomId: string, roomInfo: WireRoomInfo): void {
+    this._rooms.set(roomId, roomInfo);
+    this._roomMemberships.set(roomId, {});
   }
 
   private removeRoomFromCache(roomId: string, title?: string): void {
@@ -1246,6 +1267,7 @@ class ChatClient {
     const roomInfo = this._rooms.get(roomId);
     if (!roomInfo) return;
     this._rooms.delete(roomId);
+    this._roomMemberships.delete(roomId);
     const event: OnRoomLeftArgs = { roomId, title: title ?? roomInfo.title };
     this._emitter.emit("room-left", event);
   }
@@ -1262,7 +1284,7 @@ class ChatClient {
       return;
     }
     const roomInfo = await this.fetchRoomDetail(roomId, options);
-    this._rooms.set(roomId, roomInfo);
+    this.cacheRoomMembership(roomId, roomInfo);
   }
 
   /** Add a user to a room. This is an admin operation where one user adds another user to a room. */
@@ -1288,11 +1310,12 @@ class ChatClient {
   /** Remove a user from a room. This is an admin operation where one user removes another user from a room. */
   public async removeUserFromRoom(roomId: string, userId: string, options?: RemoveUserFromRoomOptions): Promise<void> {
     this.ensureStarted();
+    const isSelf = userId === this.userId;
+    const membership = this._roomMemberships.get(roomId);
     const payload: ManageRoomMemberRequest = { roomId: roomId, operation: "Delete", userId: userId };
     await this.manageRoomMember(payload, options);
-    // RoomLeft notification is not guaranteed for server-managed membership;
-    // eagerly clean up local cache and emit RoomLeft so callers see consistent state immediately.
-    if (userId === this.userId) {
+    // Only remove the membership targeted by this call, not a subsequent join.
+    if (isSelf && membership && this._roomMemberships.get(roomId) === membership) {
       this.removeRoomFromCache(roomId);
     }
   }
@@ -1557,6 +1580,7 @@ class ChatClient {
     this._isStarted = false;
     this._userId = undefined;
     this._rooms.clear();
+    this._roomMemberships.clear();
     this._conversationIds.clear();
     this.cancelAgentStreams();
     if (stoppedEvent) {
