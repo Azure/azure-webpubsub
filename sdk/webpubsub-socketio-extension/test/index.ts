@@ -16,6 +16,7 @@ require("./shutdown");
 require("./transport-readiness");
 require("./http-helpers");
 require("./ack-lifecycle");
+require("./adapter-filter");
 
 const liveTests = wpsOptions.hub && wpsOptions.connectionString ? describe : describe.skip;
 if (liveTests === describe.skip) {

@@ -9,6 +9,7 @@
 - Declare Engine.IO `^6.5.5` as a direct runtime dependency instead of relying on a transitive dependency.
 - Await listener setup and cleanup in the Engine.IO protocol-violation tests.
 - Route raw Engine.IO test requests to the active test hub and await all broadcast acknowledgements before cleanup.
+- Apply `except()` rooms to every target room when broadcasting to, or joining or leaving, multiple rooms, and quote values in service filters correctly.
 
 ## [2.0.0] - 2026-08-21
 
