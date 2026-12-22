@@ -2,6 +2,20 @@
 
 ## [1.1.0-beta.1] - Unreleased
 
+### Breaking Changes
+
+- Make `MessageInfo.messageBodyType` optional and widen `RoomInfo.properties` to `Record<string, unknown>`.
+- Add a required `etag` to `SendMessageResult`, returned by both `sendMessage()` and `sendToRoom()`.
+
+### Features Added
+
+- Add APIs to get and set user properties and status, subscribe to status changes, and receive `user-status-updated` events.
+- Add room member listing, leaving and refreshing rooms, and conditional updates to room titles and properties. Room creation now accepts optional title, members, and properties.
+- Add conversation creation and listing, conversation message history, and room and conversation update events.
+- Add `sendMessage()` for text, binary, and item-based content, including attachments and references; add `dereference()` to load referenced content.
+- Add conditional message and message-item editing, with `message-updated` notifications and message etags.
+- Add agent stream checkpoints and automatic recovery when an in-progress stream's initial announcement was missed. Support agent attachment metadata and replay.
+
 ### Bugs Fixed
 
 ### Other Changes

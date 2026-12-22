@@ -1,4 +1,4 @@
-import { AgentMessageReceiver } from "./agentMessageReceiver.js";
+import { AgentMessageReceiver, type AgentMessageCheckpoint } from "./agentMessageReceiver.js";
 import type { ChatMessage } from "./events.js";
 import { logger } from "./logger.js";
 import type { EmitChatMessage, MessageCodec } from "./messageCodec.js";
@@ -10,6 +10,7 @@ export class ReceiverFactory {
   public createReceiver(
     message: ChatMessage,
     emit: EmitChatMessage,
+    checkpoint?: (checkpoint: AgentMessageCheckpoint) => boolean | void,
   ): AgentMessageReceiver | undefined {
     const codecKind = message.metadata?.codecKind;
     if (!codecKind) {
@@ -35,6 +36,6 @@ export class ReceiverFactory {
       return undefined;
     }
 
-    return new AgentMessageReceiver(message, decoder, emit);
+    return new AgentMessageReceiver(message, decoder, emit, checkpoint);
   }
 }
