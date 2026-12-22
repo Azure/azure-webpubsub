@@ -853,11 +853,16 @@ class ChatClient {
       ...(options?.replyTo !== undefined ? { replyTo: options.replyTo } : {}),
       ...(options?.metadata !== undefined ? { metadata: options.metadata } : {}),
     };
+    const senderId = this.userId;
+    const sendingSession = this._connectionStoppedTCS;
     const response = await this.invokeWithReturnType<SendMessageResponse>(
       INVOCATION_NAME.SEND_MESSAGE, { conversation, content, ...properties }, "json", options,
     );
     if (!response || typeof response.id !== "string" || response.id.length === 0) {
       throw new ChatError("SendMessage returned an invalid message ID.", ERRORS.InvalidServerResponse);
+    }
+    if (!this._isStarted || this._connectionStoppedTCS !== sendingSession) {
+      return { messageId: response.id, etag: response.etag };
     }
     const roomId = conversation.roomId
       || /^c\.([^.]+)\.[^.]+$/.exec(conversation.conversationId ?? "")?.[1];
@@ -868,7 +873,7 @@ class ChatClient {
     const event: OnMessageArgs = {
       roomId,
       conversation: { ...conversation, roomId },
-      message: { messageId: response.id, etag: response.etag, createdBy: this.userId, content, ...properties },
+      message: { messageId: response.id, etag: response.etag, createdBy: senderId, content, ...properties },
     };
     this._emitter.emit("message", event);
     return { messageId: response.id, etag: response.etag };
@@ -1281,6 +1286,10 @@ class ChatClient {
   }
 
   private cacheRoomMembership(roomId: string, roomInfo: WireRoomInfo): void {
+    const previous = this._rooms.get(roomId);
+    if (previous && previous.defaultConversationId !== roomInfo.defaultConversationId) {
+      this.cancelAgentStreams(roomId);
+    }
     this._rooms.set(roomId, roomInfo);
     this._roomMemberships.set(roomId, {});
   }
