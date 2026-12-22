@@ -412,7 +412,9 @@ class ChatClient {
         case "RoomUpdated": {
           const room = { ...data.body };
           const cachedRoom = this._rooms.get(room.roomId);
-          if (cachedRoom) this._rooms.set(room.roomId, { ...cachedRoom, ...room });
+          if (cachedRoom && cachedRoom.defaultConversationId === room.defaultConversationId) {
+            this._rooms.set(room.roomId, { ...cachedRoom, ...room });
+          }
           const event: OnRoomUpdatedArgs = { room };
           this._emitter.emit("room-updated", event);
           break;
@@ -1084,10 +1086,15 @@ class ChatClient {
       throw new ChatError("GetRoom returned an invalid room snapshot.", ERRORS.InvalidServerResponse);
     }
     if (cachedRoom && this._rooms.get(roomId) === cachedRoom) {
-      this._rooms.set(roomId, {
-        ...snapshot,
-        ...(snapshot.members === undefined && cachedRoom.members !== undefined ? { members: cachedRoom.members } : {}),
-      });
+      if (cachedRoom.defaultConversationId !== snapshot.defaultConversationId) {
+        this.cancelAgentStreams(roomId);
+        this.cacheRoomMembership(roomId, snapshot);
+      } else {
+        this._rooms.set(roomId, {
+          ...snapshot,
+          ...(snapshot.members === undefined && cachedRoom.members !== undefined ? { members: cachedRoom.members } : {}),
+        });
+      }
     }
     return snapshot;
   }
