@@ -65,9 +65,13 @@ export class AgentStreamRecovery {
     const canceledResult: IteratorResult<GroupStreamMessage> = { done: true, value: undefined };
     let finish!: (result: IteratorResult<GroupStreamMessage>) => void;
     const canceled = new Promise<IteratorResult<GroupStreamMessage>>((resolve) => { finish = resolve; });
+    let cancelRead: (() => void) | undefined;
+    let cancellationRequested = false;
     const cancel = () => {
+      cancellationRequested = true;
       this._discardAttempt();
       finish(canceledResult);
+      cancelRead?.();
     };
     this._cancel = cancel;
     this._options.signal.addEventListener("abort", cancel, { once: true });
@@ -78,7 +82,16 @@ export class AgentStreamRecovery {
     try {
       while (!this._ended && !this._options.signal.aborted) {
         pendingRead = Promise.resolve(iterator.next());
-        const next = await Promise.race([pendingRead, canceled]);
+        const readCanceled = new Promise<IteratorResult<GroupStreamMessage>>((resolve) => {
+          cancelRead = () => resolve(canceledResult);
+          if (cancellationRequested) cancelRead();
+        });
+        let next: IteratorResult<GroupStreamMessage>;
+        try {
+          next = await Promise.race([pendingRead, readCanceled]);
+        } finally {
+          cancelRead = undefined;
+        }
         if (next === canceledResult) break;
         pendingRead = undefined;
         if (next.done) {

@@ -383,6 +383,19 @@ class ChatClient {
             logger.warning("MessageUpdated notification is missing roomId.");
             break;
           }
+          if (!message.streamId) {
+            for (const [key, announced] of this._streamReceivers) {
+              if (announced.receiver.messageId === message.messageId
+                && sameConversation(announced.conversation, body.conversation)) {
+                this._streamReceivers.delete(key);
+              }
+            }
+            for (const [key, recovery] of this._agentRecoveries) {
+              if (recovery.deleteMessage(body.conversation, message.messageId)) {
+                this._agentStreamControllers.get(key)?.abort();
+              }
+            }
+          }
           const event: OnMessageUpdatedArgs = { roomId, conversation: body.conversation, message };
           this._emitter.emit("message-updated", event);
           if (!this.useReceiver(message) || !message.streamId) break;
