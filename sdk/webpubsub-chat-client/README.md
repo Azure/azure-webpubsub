@@ -268,9 +268,11 @@ client.on("room-updated", ({ room }) => {
 The event contains the complete service snapshot, including
 `defaultConversationId` and a required `etag`. Its properties replace the
 previous object rather than merging; `null` clears them. Existing cached
-rooms are updated before listeners run, retaining any previously fetched
-member IDs. Unknown or departed rooms are not added to the joined-room cache,
-but their notifications are still exposed. The event is not a join signal.
+rooms are updated before listeners run only when defaultConversationId matches,
+retaining any previously fetched member IDs for that same room incarnation.
+Notifications for an older incarnation do not overwrite the current cache,
+but their events are still exposed. Unknown or departed rooms are not added
+to the joined-room cache. The event is not a join signal.
 The public `RoomInfo.etag` is optional because RoomJoined does not supply it;
 room detail and RoomUpdated do. Stopped-state snapshots retain known etags.
 Updates are applied in receive order without comparing opaque etag strings.
@@ -772,8 +774,11 @@ console.log(room.etag, room.defaultConversationId, room.properties, room.members
 Unlike `getRoomDetail()`, it also refreshes an existing joined-room cache entry
 when that entry has not changed during the read. Canonical fields replace the
 old snapshot, so omitted properties remove previously cached properties.
-Unrequested member IDs are retained if already cached; requested members
-replace them. No synthetic room or conversation event is emitted.
+Unrequested member IDs are retained if already cached for the same
+defaultConversationId; requested members replace them. If a changed default
+conversation identifies a recreated room, old Agent streams are canceled and
+a new membership generation is established without carrying over old member
+IDs. No synthetic room or conversation event is emitted.
 
 If a notification, another refresh, leave/rejoin or stop/start changes the
 cache entry while the read is pending, the response does not overwrite that
@@ -850,7 +855,7 @@ client.off('message', onMsg);
 | `message-checkpoint` | `OnMessageCheckpointArgs` | Persisted Agent stream snapshot identity and etag; use history then dereference for live attachments. |
 | `user-status-updated` | `OnUserStatusUpdatedArgs` | A subscribed user's complete status changed; `status` is `null` when cleared. |
 | `room-joined` | `OnRoomJoinedArgs` | This client joined a room. |
-| `room-updated` | `OnRoomUpdatedArgs` | Complete canonical room snapshot; known cached rooms are updated before listeners run. |
+| `room-updated` | `OnRoomUpdatedArgs` | Complete canonical room snapshot; matching cached room incarnations are updated before listeners run. |
 | `conversation-created` | `OnConversationCreatedArgs` | Conversation identity, stored title, state Normal and roomEtag; chat excludes only the invoking connection. |
 | `conversation-updated` | `OnConversationUpdatedArgs` | REST conversation change, including Normal/Archived/SoftDeleted state and roomEtag; known room versions update before listeners run. |
 | `room-left` | `OnRoomLeftArgs` | This client left a room. |

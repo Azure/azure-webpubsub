@@ -2426,7 +2426,7 @@ test("room-updated replaces cached canonical fields before listeners without mer
   const fakeClient = new FakeWebPubSubClient();
   fakeClient.loginResponse = { userId: "alice", roomIds: ["room1", "room2"] };
   fakeClient.roomResponses.set("room1", {
-    roomId: "room1", title: "Original", defaultConversationId: "c.room1.old", etag: "z-version",
+    roomId: "room1", title: "Original", defaultConversationId: "c.room1.current", etag: "z-version",
     properties: { removed: true, nested: { old: true } }, members: ["alice", "bob"],
   });
   const client = createClient(fakeClient);
@@ -2442,7 +2442,7 @@ test("room-updated replaces cached canonical fields before listeners without mer
     updates.push(event);
   });
   const replacement: OnRoomUpdatedArgs["room"] = {
-    roomId: "room1", title: "Replacement", defaultConversationId: "c.room1.new",
+    roomId: "room1", title: "Replacement", defaultConversationId: "c.room1.current",
     etag: "a-opaque-version", properties: { nested: { new: true }, value: null },
   };
   try {
@@ -2452,15 +2452,48 @@ test("room-updated replaces cached canonical fields before listeners without mer
       ...replacement, members: ["alice", "bob"],
     });
     assert.ok(client.hasJoinedRoom("room2"), "Other rooms must be unchanged");
-    await client.sendToRoom("room1", "Uses the updated default");
+    await client.sendToRoom("room1", "Uses the unchanged default");
     assert.deepEqual(fakeClient.sendCalls[0]?.payload, {
-      conversation: { conversationId: "c.room1.new" }, content: "Uses the updated default",
+      conversation: { conversationId: "c.room1.current" }, content: "Uses the unchanged default",
     });
     const cleared = { ...replacement, title: "", properties: null, etag: "clear-version" };
     fakeClient.emitRoomUpdated(cleared, "server-message");
     assert.deepEqual(client.rooms.find((room) => room.roomId === "room1")?.properties, null);
     assert.deepEqual(updates.at(-1), { room: cleared });
     assert.deepEqual(joined, []);
+  } finally {
+    await client.stop();
+  }
+});
+
+test("room-updated from an older room incarnation is exposed without overwriting the current cache", async () => {
+  const fake = new FakeWebPubSubClient();
+  fake.loginResponse = { userId: "alice", roomIds: ["room1"] };
+  const current: RoomInfoWithMembers = {
+    roomId: "room1", title: "Recreated", etag: "current-version", defaultConversationId: "c.room1.new",
+    properties: { current: true }, members: ["alice", "bob"],
+  };
+  fake.roomResponses.set("room1", current);
+  const client = createClient(fake);
+  const updates: OnRoomUpdatedArgs[] = [];
+  client.on("room-updated", (event) => {
+    assert.equal(client.rooms[0], current, "Listeners must not see the older incarnation installed");
+    updates.push(event);
+  });
+  await client.start();
+  const stale: OnRoomUpdatedArgs["room"] = {
+    roomId: "room1", title: "Deleted old room", etag: "old-version", defaultConversationId: "c.room1.old",
+    properties: { old: true },
+  };
+  try {
+    fake.emitRoomUpdated(stale, "group-message");
+    fake.emitRoomUpdated(stale, "server-message");
+    assert.deepEqual(updates, [{ room: stale }, { room: stale }]);
+    assert.equal(client.rooms[0], current);
+    await client.sendToRoom("room1", "Still the recreated room");
+    assert.deepEqual(fake.sendCalls.at(-1)?.payload, {
+      conversation: { conversationId: "c.room1.new" }, content: "Still the recreated room",
+    });
   } finally {
     await client.stop();
   }
@@ -2769,7 +2802,7 @@ test("refreshRoom replaces canonical fields, preserves unrequested members and e
   const fake = new FakeWebPubSubClient();
   fake.loginResponse = { userId: "alice", roomIds: ["room1"] };
   fake.roomResponses.set("room1", {
-    roomId: "room1", etag: "z-old", title: "Old", defaultConversationId: "c.room1.old",
+    roomId: "room1", etag: "z-old", title: "Old", defaultConversationId: "c.room1.current",
     properties: { remove: true }, members: ["alice", "bob"],
   });
   const client = createClient(fake);
@@ -2778,7 +2811,7 @@ test("refreshRoom replaces canonical fields, preserves unrequested members and e
   client.on("room-joined", () => events.push("joined"));
   client.on("room-updated", () => events.push("updated"));
   const replacement: WireRoomInfo = {
-    roomId: "room1", etag: "a-new", title: "New", defaultConversationId: "c.room1.new",
+    roomId: "room1", etag: "a-new", title: "New", defaultConversationId: "c.room1.current",
   };
   const signal = new AbortController().signal;
   try {
@@ -2787,9 +2820,9 @@ test("refreshRoom replaces canonical fields, preserves unrequested members and e
     assert.deepEqual(client.rooms[0], { ...replacement, members: ["alice", "bob"] });
     assert.deepEqual(fake.getRoomCalls.at(-1)?.payload, { id: "room1", withMembers: false });
     assert.equal(fake.getRoomCalls.at(-1)?.options?.abortSignal, signal);
-    await client.sendToRoom("room1", "New default");
+    await client.sendToRoom("room1", "Same default");
     assert.deepEqual(fake.sendCalls.at(-1)?.payload, {
-      conversation: { conversationId: "c.room1.new" }, content: "New default",
+      conversation: { conversationId: "c.room1.current" }, content: "Same default",
     });
     const withMembers = { ...replacement, etag: "next", properties: null, members: ["alice"] };
     fake.roomResponses.set("room1", withMembers);
@@ -2798,6 +2831,72 @@ test("refreshRoom replaces canonical fields, preserves unrequested members and e
     assert.deepEqual(fake.getRoomCalls.at(-1)?.payload, { id: "room1", withMembers: true });
     assert.deepEqual(events, []);
   } finally { await client.stop(); }
+});
+
+test("refreshRoom of a new incarnation discards old members and recovery without letting an old leave remove it", async () => {
+  const fake = new FakeWebPubSubClient();
+  fake.loginResponse = { userId: "alice", roomIds: ["room1"] };
+  fake.roomResponses.set("room1", {
+    roomId: "room1", etag: "old-room-version", title: "Old", defaultConversationId: "c.room1.old",
+    properties: { old: true }, members: ["alice", "old-member"],
+  });
+  const client = createClient(fake);
+  const conversation = { roomId: "room1", topicId: "old", conversationId: "c.room1.old" };
+  fake.historyStarted = new Deferred<void>();
+  fake.historyDelay = new Deferred<void>();
+  fake.leaveRoomDelay = new Deferred<void>();
+  fake.historyResponses = [{
+    messages: [{
+      messageId: "42", createdBy: "agent", createdAt: "2026-12-22T00:00:00Z", etag: "v1",
+      streamId: "old-stream", metadata: { codecKind: "ag-ui-codec-v1" }, content: { items: [] },
+    }], nextQuery: null,
+  }];
+  const messages: OnMessageArgs[] = [];
+  const checkpoints: OnMessageCheckpointArgs[] = [];
+  const roomEvents: string[] = [];
+  client.on("message", (event) => messages.push(event));
+  client.on("message-checkpoint", (event) => checkpoints.push(event));
+  client.on("room-left", () => roomEvents.push("left"));
+  client.on("room-joined", () => roomEvents.push("joined"));
+  client.on("room-updated", () => roomEvents.push("updated"));
+  await client.start();
+  const leaving = client.leaveRoom("room1");
+  const recovering = fake.emitGroupStream({
+    groupName: "room1", streamId: "old-stream", abortSignal: new AbortController().signal,
+    async *[Symbol.asyncIterator](): AsyncGenerator<GroupStreamMessage> {
+      yield {
+        groupName: "room1", fromUserId: "agent", dataType: "json",
+        stream: { streamId: "old-stream", streamSequenceId: 5 },
+        data: { operation: "MessageCheckPoint", body: { conversation, messageId: "42", etag: "v1" } },
+      };
+      await fake.historyDelay!.promise;
+    },
+  });
+  try {
+    await fake.historyStarted.promise;
+    const replacement: WireRoomInfo = {
+      roomId: "room1", title: "Recreated", etag: "new-room-version", defaultConversationId: "c.room1.new",
+    };
+    fake.roomResponses.set("room1", replacement);
+    assert.deepEqual(await client.refreshRoom("room1"), replacement);
+    assert.deepEqual(client.rooms[0], replacement, "Old incarnation's member IDs and properties must not survive");
+    assert.equal(fake.historyCalls[0]?.options?.abortSignal?.aborted, true);
+    const cached = client.rooms[0];
+    fake.leaveRoomDelay.resolve();
+    await leaving;
+    assert.equal(client.rooms[0], cached, "Refresh must establish a new membership generation");
+    fake.historyDelay.resolve();
+    await recovering;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(messages.length, 0);
+    assert.equal(checkpoints.length, 0);
+    assert.deepEqual(roomEvents, []);
+  } finally {
+    fake.leaveRoomDelay.resolve();
+    fake.historyDelay.resolve();
+    await Promise.all([leaving, recovering]);
+    await client.stop();
+  }
 });
 
 for (const race of ["room-update", "conversation-update", "leave-rejoin", "restart", "other-refresh"] as const) {
