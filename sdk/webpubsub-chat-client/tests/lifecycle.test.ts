@@ -70,6 +70,7 @@ class FakeWebPubSubClient {
   public leaveRoomError?: Error;
   public leaveRoomDelay?: Deferred<void>;
   public manageRoomMemberDelay?: Deferred<void>;
+  public manageRoomMemberError?: Error;
   public manageRoomMemberCalls: Array<{ payload: unknown; options?: OperationOptions }> = [];
   public notifyBeforeLeaveResponse = false;
   public leaveRoomCalls: Array<{
@@ -246,6 +247,7 @@ class FakeWebPubSubClient {
 
     if (eventName === INVOCATION_NAME.MANAGE_ROOM_MEMBER) {
       this.manageRoomMemberCalls.push({ payload, options });
+      if (this.manageRoomMemberError) throw this.manageRoomMemberError;
       if (this.manageRoomMemberDelay) await this.manageRoomMemberDelay.promise;
       return { data: {} };
     }
@@ -1136,11 +1138,175 @@ for (const phase of ["live", "recovering"] as const) {
   });
 }
 
+for (const operation of ["failed-leave", "failed-self-removal", "remove-other", "overlapping-departures"] as const) {
+  test(`${operation} preserves the correct uncached room departure scope`, async () => {
+    const fake = new FakeWebPubSubClient();
+    const client = createClient(fake);
+    const conversation = { roomId: "room1", topicId: "topic1", conversationId: "c.room1.topic1" };
+    const gate = new Deferred<void>();
+    fake.historyStarted = new Deferred<void>();
+    fake.historyDelay = gate;
+    fake.historyResponses = [{
+      messages: [{
+        messageId: "42", createdBy: "agent", createdAt: "2026-12-22T00:00:00Z",
+        etag: "v1", metadata: { codecKind: "ag-ui-codec-v1" },
+        content: { items: [{ type: "Text", isAttachment: false, content: { text: "Recovered" },
+          metadata: { custom: { "ag-ui.eventType": "text_message", "x-ms-agent-streaming-status": "completed" } } }] },
+      }], nextQuery: null,
+    }];
+    const messages: OnMessageArgs[] = [];
+    const left: OnRoomLeftArgs[] = [];
+    client.on("message", (event) => messages.push(event));
+    client.on("room-left", (event) => left.push(event));
+    await client.start();
+    const handling = fake.emitGroupStream({
+      groupName: "room1", streamId: "stream1", abortSignal: new AbortController().signal,
+      async *[Symbol.asyncIterator](): AsyncGenerator<GroupStreamMessage> {
+        yield {
+          groupName: "room1", fromUserId: "agent", dataType: "json",
+          stream: { streamId: "stream1", streamSequenceId: 5 },
+          data: { operation: "MessageCheckPoint", body: { conversation, messageId: "42", etag: "v1" } },
+        };
+        await gate.promise;
+      },
+    });
+    const departureGate = new Deferred<void>();
+    let leaving: Promise<void> | undefined;
+    try {
+      await fake.historyStarted.promise;
+      const error = new Error("Departure rejected");
+      if (operation === "overlapping-departures") {
+        fake.leaveRoomDelay = departureGate;
+        leaving = client.leaveRoom("room1");
+      }
+      if (operation === "failed-leave") {
+        fake.leaveRoomError = error;
+        await assert.rejects(() => client.leaveRoom("room1"), (actual: unknown) => actual === error);
+      } else if (operation === "remove-other") {
+        await client.removeUserFromRoom("room1", "bob");
+      } else {
+        fake.manageRoomMemberError = error;
+        await assert.rejects(() => client.removeUserFromRoom("room1", "alice"), (actual: unknown) => actual === error);
+      }
+      assert.equal(fake.historyCalls[0]?.options?.abortSignal?.aborted, false,
+        "Failed departures and removal of another user must not cancel local work");
+      if (leaving) {
+        departureGate.resolve();
+        await leaving;
+        assert.equal(fake.historyCalls[0]?.options?.abortSignal?.aborted, true,
+          "A concurrent failed operation must not invalidate the successful departure's token");
+      }
+      gate.resolve();
+      await handling;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.equal(messages.length, leaving ? 0 : 1);
+      assert.equal(left.length, 0);
+    } finally {
+      gate.resolve();
+      departureGate.resolve();
+      await leaving;
+      await handling;
+      await client.stop();
+    }
+  });
+}
+
 for (const operation of ["leaveRoom", "removeSelf"] as const) {
-  for (const race of ["rejoin", "restart", "uncached-join", "metadata-update"] as const) {
+  for (const phase of ["announced", "live", "recovering"] as const) {
+    test(`${operation} cancels an uncached room's ${phase} Agent work without a room-left event`, async () => {
+      const fake = new FakeWebPubSubClient();
+      const client = createClient(fake);
+      const conversation = { roomId: "room1", topicId: "topic1", conversationId: "c.room1.topic1" };
+      const metadata = { "ag-ui.eventType": "text_message", "x-ms-agent-streaming-status": "streaming" };
+      const tail = new Deferred<void>();
+      const departure = new Deferred<void>();
+      fake.historyStarted = new Deferred<void>();
+      fake.historyDelay = tail;
+      if (operation === "leaveRoom") fake.leaveRoomDelay = departure;
+      else fake.manageRoomMemberDelay = departure;
+      fake.historyResponses = [{
+        messages: [{
+          messageId: "42", createdBy: "agent", createdAt: "2026-12-22T00:00:00Z",
+          etag: "v1", streamId: "stream1", metadata: { codecKind: "ag-ui-codec-v1" },
+          content: { items: [{ type: "Text", isAttachment: false, content: { text: "late history" },
+            metadata: { custom: metadata } }] },
+        }], nextQuery: null,
+      }];
+      const messages: OnMessageArgs[] = [];
+      const checkpoints: OnMessageCheckpointArgs[] = [];
+      const left: OnRoomLeftArgs[] = [];
+      client.on("message", (event) => messages.push(event));
+      client.on("message-checkpoint", (event) => checkpoints.push(event));
+      client.on("room-left", (event) => left.push(event));
+      await client.start();
+      const leaving = operation === "leaveRoom" ? client.leaveRoom("room1")
+        : client.removeUserFromRoom("room1", "alice");
+      let handling: Promise<void> | undefined;
+      const stream: GroupStream = {
+        groupName: "room1", streamId: "stream1", abortSignal: new AbortController().signal,
+        async *[Symbol.asyncIterator](): AsyncGenerator<GroupStreamMessage> {
+          yield {
+            groupName: "room1", fromUserId: "agent", dataType: "json",
+            stream: { streamId: "stream1", streamSequenceId: phase === "recovering" ? 5 : 1 },
+            data: phase === "recovering"
+              ? { operation: "MessageCheckPoint", body: { conversation, messageId: "42", etag: "v1" } }
+              : { operation: "MessageItem", body: { itemId: 0, data: "head", metadata } },
+          };
+          await tail.promise;
+          yield {
+            groupName: "room1", fromUserId: "agent", dataType: "json",
+            stream: { streamId: "stream1", streamSequenceId: phase === "recovering" ? 6 : 2 },
+            data: { operation: "MessageItem", body: { itemId: 0, data: "late tail", metadata } },
+          };
+        },
+      };
+      try {
+        if (phase !== "recovering") {
+          fake.emitMessageUpdated(conversation, {
+            messageId: "42", streamId: "stream1", etag: "v1",
+            metadata: { codecKind: "ag-ui-codec-v1" }, content: { items: [] },
+          });
+        }
+        if (phase !== "announced") {
+          handling = fake.emitGroupStream(stream);
+          if (phase === "recovering") await fake.historyStarted.promise;
+          else {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            assert.ok(messages.length > 0);
+          }
+        }
+        assert.equal(client.hasJoinedRoom("room1"), false);
+        const messageCount = messages.length;
+        departure.resolve();
+        await leaving;
+        if (phase === "recovering") {
+          assert.equal(fake.historyCalls[0]?.options?.abortSignal?.aborted, true);
+        }
+        tail.resolve();
+        if (phase === "announced") handling = fake.emitGroupStream(stream);
+        await handling;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        assert.equal(messages.length, messageCount, "Successful uncached departure must suppress late Agent messages");
+        assert.equal(checkpoints.length, 0);
+        assert.equal(left.length, 0, "No synthetic event for uncached membership");
+      } finally {
+        departure.resolve();
+        tail.resolve();
+        await leaving;
+        await handling;
+        await client.stop();
+      }
+    });
+  }
+}
+
+for (const operation of ["leaveRoom", "removeSelf"] as const) {
+  for (const race of ["rejoin", "restart", "uncached-join", "uncached-restart", "metadata-update"] as const) {
     test(`${operation} fallback cleanup respects membership generation across ${race}`, async () => {
       const fake = new FakeWebPubSubClient();
-      fake.loginResponse = { userId: "alice", roomIds: race === "uncached-join" ? [] : ["room1"] };
+      fake.loginResponse = {
+        userId: "alice", roomIds: race === "uncached-join" || race === "uncached-restart" ? [] : ["room1"],
+      };
       const gate = new Deferred<void>();
       if (operation === "leaveRoom") fake.leaveRoomDelay = gate;
       else fake.manageRoomMemberDelay = gate;
@@ -1158,7 +1324,7 @@ for (const operation of ["leaveRoom", "removeSelf"] as const) {
         if (race === "rejoin") {
           fake.emitRoomLeft("room1");
           fake.emitRoomJoined("room1");
-        } else if (race === "restart") {
+        } else if (race === "restart" || race === "uncached-restart") {
           await client.stop();
           await client.start();
         } else if (race === "uncached-join") {
@@ -1208,7 +1374,7 @@ for (const operation of ["leaveRoom", "removeSelf"] as const) {
           assert.equal(left.length, race === "rejoin" ? 1 : 0);
           assert.equal(messages.at(-1)?.message.content.items?.[0].content?.text, "headtail",
             "The old response must not cancel the new membership's stream");
-          await client.sendToRoom("room1", "Still joined");
+          if (race !== "uncached-restart") await client.sendToRoom("room1", "Still joined");
         }
       } finally {
         gate.resolve();

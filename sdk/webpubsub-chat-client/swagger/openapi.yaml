@@ -685,7 +685,7 @@ components:
           type: array
           items:
             type: string
-          description: User IDs, included when members are requested.
+          description: User IDs. GetRoom omits this field unless withMembers is true; omission does not mean an empty room.
       required:
         - roomId
         - etag
@@ -701,7 +701,7 @@ components:
               type: array
               items:
                 type: string
-              description: List of user id
+              description: Member user IDs, required in this detailed shape when members have been requested.
           required:
             - members
 
@@ -712,6 +712,7 @@ components:
           type: string
         withMembers:
           type: boolean
+          description: Optional. Defaults to false; GetRoom omits members unless explicitly true.
       required: [id]
 
     SingleRoom:

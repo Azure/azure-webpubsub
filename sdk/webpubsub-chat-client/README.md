@@ -233,18 +233,32 @@ for (const member of members) {
 This fetches the current list from the service. Roles are strings and may
 include custom role names; the result is not maintained as a local member cache.
 
+`GetRoom` defaults `withMembers` to `false` when omitted. Consequently,
+`getRoomDetail(roomId)` and `getRoomDetail(roomId, { withMembers: false })`
+return no `members` field; this is not an empty member list. Pass
+`{ withMembers: true }` to request member IDs, or use `getRoomMembers()` for
+IDs and roles. `refreshRoom()` follows the same request default: its returned
+snapshot omits unrequested members, although an existing member list in the
+joined-room cache is retained when refreshing the same room instance. A cached
+list therefore does not prove that the latest GetRoom response included members.
+
 Use `await client.leaveRoom(roomId)` to leave voluntarily, rather than the
 administrative `removeUserFromRoom()` operation. On success a cached room is
 removed before the `"room-left"` listener runs; the event fires once even if
 the service also sends a RoomLeft notification. If the room is not cached,
-the request still goes to the service, but no local event is synthesized.
+the request still goes to the service and a successful departure cancels its
+Agent streams and recovery reads, but no local event is synthesized.
 Invocation failure alone does not remove cached membership or emit an event.
 Fallback cleanup after `leaveRoom()` or self-removal applies only to the
-membership captured before the invocation. If a RoomLeft followed by RoomJoined,
+membership/session captured before the invocation, even when no room was cached.
+If a RoomLeft followed by RoomJoined,
 a new join, or a session restart occurs while the request is pending, the old
 response does not evict the new membership, cancel its Agent streams, or emit a
 second room-left. Room-property updates and refreshes alone do not count as a
-new membership and do not suppress a valid fallback leave.
+new membership and do not suppress a valid fallback leave. Failed departures
+and removal of another user do not cancel the caller's Agent work. Overlapping
+departures share their current session scope without retaining uncached-room
+tracking once the operations finish.
 
 The current spec also sends RoomLeft during room deletion. That best-effort
 notification can precede cleanup and be duplicated on retries. Refresh the

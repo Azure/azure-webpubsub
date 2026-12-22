@@ -157,7 +157,7 @@ class ChatClient {
   private readonly _emitter = new EventEmitter();
   private readonly _rooms = new Map<string, WireRoomInfo>();
   // Membership tokens survive metadata refreshes but not joins or session resets.
-  private readonly _roomMemberships = new Map<string, object>();
+  private readonly _roomMemberships = new Map<string, { pendingDepartures: number }>();
   private _conversationIds = new Set<string>();
   private _userId: string | undefined;
   private _isStarted = false;
@@ -1272,17 +1272,33 @@ class ChatClient {
    * It emits `"room-left"` once, whether the service notification arrives before
    * or after the response. A subsequent join or session restart is not removed
    * by the old response; metadata refreshes do not change membership identity.
+   * Without a cached room, success still cancels that session's Agent work,
+   * but does not synthesize a room-left event.
    *
    * @param roomId - The room to leave.
    * @param options - Optional cancellation token.
    */
   public async leaveRoom(roomId: string, options?: LeaveRoomOptions): Promise<void> {
     this.ensureStarted();
-    const membership = this._roomMemberships.get(roomId);
-    await this.invokeWithReturnType<void>(
+    await this.departRoom(roomId, () => this.invokeWithReturnType<void>(
       INVOCATION_NAME.LEAVE_ROOM, { roomId }, "json", options,
-    );
-    if (membership && this._roomMemberships.get(roomId) === membership) this.removeRoomFromCache(roomId);
+    ));
+  }
+
+  private async departRoom(roomId: string, operation: () => Promise<void>): Promise<void> {
+    const membership = this._roomMemberships.get(roomId) ?? { pendingDepartures: 0 };
+    this._roomMemberships.set(roomId, membership);
+    membership.pendingDepartures++;
+    try {
+      await operation();
+      if (this._roomMemberships.get(roomId) === membership) this.removeRoomFromCache(roomId);
+    } finally {
+      membership.pendingDepartures--;
+      if (membership.pendingDepartures === 0 && !this._rooms.has(roomId)
+        && this._roomMemberships.get(roomId) === membership) {
+        this._roomMemberships.delete(roomId);
+      }
+    }
   }
 
   private cacheRoomMembership(roomId: string, roomInfo: WireRoomInfo): void {
@@ -1291,15 +1307,15 @@ class ChatClient {
       this.cancelAgentStreams(roomId);
     }
     this._rooms.set(roomId, roomInfo);
-    this._roomMemberships.set(roomId, {});
+    this._roomMemberships.set(roomId, { pendingDepartures: 0 });
   }
 
   private removeRoomFromCache(roomId: string, title?: string): void {
     this.cancelAgentStreams(roomId);
+    this._roomMemberships.delete(roomId);
     const roomInfo = this._rooms.get(roomId);
     if (!roomInfo) return;
     this._rooms.delete(roomId);
-    this._roomMemberships.delete(roomId);
     const event: OnRoomLeftArgs = { roomId, title: title ?? roomInfo.title };
     this._emitter.emit("room-left", event);
   }
@@ -1343,13 +1359,9 @@ class ChatClient {
   public async removeUserFromRoom(roomId: string, userId: string, options?: RemoveUserFromRoomOptions): Promise<void> {
     this.ensureStarted();
     const isSelf = userId === this.userId;
-    const membership = this._roomMemberships.get(roomId);
     const payload: ManageRoomMemberRequest = { roomId: roomId, operation: "Delete", userId: userId };
-    await this.manageRoomMember(payload, options);
-    // Only remove the membership targeted by this call, not a subsequent join.
-    if (isSelf && membership && this._roomMemberships.get(roomId) === membership) {
-      this.removeRoomFromCache(roomId);
-    }
+    if (isSelf) await this.departRoom(roomId, () => this.manageRoomMember(payload, options));
+    else await this.manageRoomMember(payload, options);
   }
 
   /**

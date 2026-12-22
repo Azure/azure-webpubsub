@@ -312,15 +312,16 @@ export interface components {
             properties?: {
                 [key: string]: unknown;
             } | null;
-            /** @description User IDs, included when members are requested. */
+            /** @description User IDs. GetRoom omits this field unless withMembers is true; omission does not mean an empty room. */
             members?: string[];
         };
         RoomInfoWithMembers: components["schemas"]["RoomInfo"] & {
-            /** @description List of user id */
+            /** @description Member user IDs, required in this detailed shape when members have been requested. */
             members: string[];
         };
         GetRoomOptions: {
             id: string;
+            /** @description Optional. Defaults to false; GetRoom omits members unless explicitly true. */
             withMembers?: boolean;
         };
         SingleRoom: {
