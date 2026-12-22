@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { GroupStream, GroupStreamMessage } from "@azure/web-pubsub-client";
-import { AgentStreamRecovery } from "../src/agentStreamRecovery.js";
+import { AgentStreamRecovery, discardGroupStream } from "../src/agentStreamRecovery.js";
 import { AgentMessageReceiver, type AgentMessageCheckpoint } from "../src/agentMessageReceiver.js";
 import { AgUiMessageDecoder, type AgUiDecodedMessage } from "../src/agUiCodec.js";
 import type { ChatMessage } from "../src/events.js";
+import { logger } from "../src/logger.js";
 
 class Deferred<T> {
   public readonly promise: Promise<T>;
@@ -19,10 +20,15 @@ class Stream implements GroupStream {
   public readonly groupName = "room";
   public readonly streamId = "stream";
   public readonly abortSignal = new AbortController().signal;
-  private readonly queue: Array<GroupStreamMessage | null> = [];
-  private next?: (frame: GroupStreamMessage | null) => void;
+  public finished = false;
+  private readonly queue: Array<GroupStreamMessage | null | Error> = [];
+  private next?: (frame: GroupStreamMessage | null | Error) => void;
 
-  public push(frame: GroupStreamMessage | null): void {
+  public get queuedFrameCount(): number {
+    return this.queue.length;
+  }
+
+  public push(frame: GroupStreamMessage | null | Error): void {
     if (this.next) {
       const next = this.next;
       this.next = undefined;
@@ -32,10 +38,17 @@ class Stream implements GroupStream {
 
   public async *[Symbol.asyncIterator](): AsyncGenerator<GroupStreamMessage> {
     while (true) {
-      const frame = this.queue.length ? this.queue.shift()! : await new Promise<GroupStreamMessage | null>((resolve) => {
+      const frame = this.queue.length ? this.queue.shift()! : await new Promise<GroupStreamMessage | null | Error>((resolve) => {
         this.next = resolve;
       });
-      if (frame === null) return;
+      if (frame instanceof Error) {
+        this.finished = true;
+        throw frame;
+      }
+      if (frame === null) {
+        this.finished = true;
+        return;
+      }
       yield frame;
     }
   }
@@ -228,6 +241,98 @@ test("cancellation invalidates pending reads and ignores their eventual result",
   await h.run;
   assert.deepEqual(h.messages, []);
   assert.deepEqual(h.checkpoints, []);
+});
+
+for (const cancellation of ["abort", "delete"] as const) {
+  test(`${cancellation} completes recovery cleanup immediately but keeps draining unread transport frames`, async () => {
+    const h = harness({ ...snapshot(""), content: { items: [] } });
+    h.stream.push(item(1, "before cancellation"));
+    await tick();
+    const messageCount = h.messages.length;
+    try {
+      if (cancellation === "abort") h.controller.abort();
+      else assert.equal(h.recovery.deleteMessage(conversation, "42"), true);
+      await h.run;
+      for (let batch = 0; batch < 3; batch++) {
+        h.stream.push(checkpoint(2 + batch * 101));
+        for (let index = 0; index < 100; index++) {
+          h.stream.push(item(3 + batch * 101 + index, "discard"));
+        }
+        await tick();
+        assert.equal(h.stream.queuedFrameCount, 0, "Cancellation must not leave the transport buffering unread frames");
+      }
+      assert.equal(h.messages.length, messageCount);
+      assert.equal(h.checkpoints.length, 0);
+      assert.equal(h.reads.length, 0);
+    } finally {
+      h.stream.push(null);
+      await tick();
+      assert.equal(h.stream.finished, true, "Discard reader stops when the transport ends");
+    }
+  });
+}
+
+test("cancellation during the final snapshot read does not wait for an uncooperative read to settle", { timeout: 1000 }, async () => {
+  const h = harness();
+  h.stream.push(checkpoint(5));
+  h.stream.push(null);
+  await tick();
+  assert.equal(h.reads.length, 1);
+  h.controller.abort();
+  await h.run;
+  assert.equal(h.reads[0].signal.aborted, true);
+  h.reads[0].result.resolve(snapshot("late"));
+  await tick();
+  assert.equal(h.messages.length, 0);
+});
+
+test("protocol Close hands unread frames to a discard reader without waiting for transport completion", async () => {
+  const h = harness();
+  h.stream.push(frame(5, { operation: "Close", body: { code: "Success", message: "" } }));
+  await h.run;
+  try {
+    h.stream.push(checkpoint(6));
+    h.stream.push(item(7, "discard"));
+    await tick();
+    assert.equal(h.stream.queuedFrameCount, 0);
+    assert.equal(h.reads.length, 0);
+    assert.equal(h.messages.length, 0);
+  } finally {
+    h.stream.push(null);
+    await tick();
+    assert.equal(h.stream.finished, true);
+  }
+});
+
+test("discard reader reuses the outstanding next call and reports terminal transport errors", async (t) => {
+  const stream = new Stream();
+  const iterator = stream[Symbol.asyncIterator]();
+  const pending = iterator.next();
+  const warnings: string[] = [];
+  t.mock.method(logger, "warning", (...args: unknown[]) => { warnings.push(args.map(String).join(" ")); });
+  const drained = discardGroupStream(stream, iterator, pending);
+  stream.push(item(1, "first pending read"));
+  stream.push(item(2, "subsequent read"));
+  stream.push(new Error("Transport drain failure"));
+  await drained;
+  assert.equal(stream.queuedFrameCount, 0);
+  assert.equal(stream.finished, true);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /Transport drain failure/);
+});
+
+test("a discarded stream's pending read rejection is handled after cancellation has completed", async (t) => {
+  const h = harness();
+  const warnings: string[] = [];
+  t.mock.method(logger, "warning", (...args: unknown[]) => { warnings.push(args.map(String).join(" ")); });
+  h.controller.abort();
+  await h.run;
+  h.stream.push(new Error("Transport failed after cancellation"));
+  await tick();
+  assert.equal(h.stream.finished, true);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /Transport failed after cancellation/);
+  assert.equal(h.messages.length, 0);
 });
 
 test("Close and transport end before a checkpoint do not request history or emit partial text", async () => {

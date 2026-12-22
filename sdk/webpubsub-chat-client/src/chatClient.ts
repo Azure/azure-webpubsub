@@ -70,7 +70,7 @@ import type {
 } from "./options.js";
 import type { AgentMessageReceiver } from "./agentMessageReceiver.js";
 import type { AgentMessageCheckpoint } from "./agentMessageReceiver.js";
-import { AgentStreamRecovery, sameConversation } from "./agentStreamRecovery.js";
+import { AgentStreamRecovery, discardGroupStream, sameConversation } from "./agentStreamRecovery.js";
 import type { ConversationInfo } from "./models.js";
 import type { ListConversationsOptions } from "./options.js";
 import type {
@@ -228,7 +228,10 @@ class ChatClient {
   }
 
   private async _handleGroupStream(stream: GroupStream): Promise<void> {
-    if (!this._isStarted && !this._startPromise) return;
+    if (!this._isStarted && !this._startPromise) {
+      void discardGroupStream(stream);
+      return;
+    }
     const key = streamCodecKey(stream.groupName, stream.streamId);
     this._agentStreamControllers.get(key)?.abort();
     const announced = this._streamReceivers.get(key);

@@ -67,6 +67,8 @@ export class AgentMessageReceiver {
       return true;
     }
     const { kind: _kind, ...item } = output;
+    const previousType = this._itemsByItemId.get(item.itemId)?.type;
+    if (previousType === "Text" || previousType === "Binary") item.type = previousType;
     this._receiveItem(item, true);
     return true;
   }
@@ -287,10 +289,8 @@ function readAgentLiveMessage(
     data: body.data,
     metadata: body.metadata,
     ...(body.isAttachment !== undefined ? { isAttachment: body.isAttachment } : {}),
-    // Final binary attachments carry media fields, not base64 bytes, in live notifications.
-    ...(body.isAttachment === true
-      && (body.contentType !== undefined || body.fileName !== undefined || body.size !== undefined
-        || (body.data === "" && body.metadata == null)) ? { type: "Binary" } : {}),
+    // Binary placeholders carry neither inline bytes nor codec metadata; media fields alone do not imply Binary.
+    ...(body.isAttachment === true && body.data === "" && body.metadata == null ? { type: "Binary" } : {}),
     ...mediaFields(body),
   };
 }

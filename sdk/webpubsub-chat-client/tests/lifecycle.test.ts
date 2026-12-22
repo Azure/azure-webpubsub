@@ -1980,6 +1980,89 @@ test("Agent recovery loads a final Text attachment while start is still hydratin
   }
 });
 
+for (const cancellation of ["clearCodec", "message-deleted", "not-started"] as const) {
+  test(`${cancellation} leaves a discard reader draining the transport queue after handler cleanup`, async () => {
+    const fake = new FakeWebPubSubClient();
+    const client = createClient(fake);
+    const conversation = { roomId: "room1", topicId: "topic1", conversationId: "c.room1.topic1" };
+    const metadata = { "ag-ui.eventType": "text_message", "x-ms-agent-streaming-status": "streaming" };
+    const queued: GroupStreamMessage[] = [];
+    let reader: ((result: IteratorResult<GroupStreamMessage>) => void) | undefined;
+    let ended = false;
+    const push = (frame: GroupStreamMessage) => {
+      if (reader) {
+        const resolve = reader;
+        reader = undefined;
+        resolve({ done: false, value: frame });
+      } else queued.push(frame);
+    };
+    const stream: GroupStream = {
+      groupName: "room1", streamId: "stream1", abortSignal: new AbortController().signal,
+      [Symbol.asyncIterator]() {
+        return {
+          next: () => {
+            const frame = queued.shift();
+            if (frame) return Promise.resolve({ done: false as const, value: frame });
+            if (ended) return Promise.resolve({ done: true as const, value: undefined });
+            assert.equal(reader, undefined, "Only one transport read may be pending");
+            return new Promise<IteratorResult<GroupStreamMessage>>((resolve) => { reader = resolve; });
+          },
+        };
+      },
+    };
+    const messages: OnMessageArgs[] = [];
+    const checkpoints: OnMessageCheckpointArgs[] = [];
+    client.on("message", (event) => messages.push(event));
+    client.on("message-checkpoint", (event) => checkpoints.push(event));
+    if (cancellation !== "not-started") {
+      await client.start();
+      fake.emitMessageUpdated(conversation, {
+        messageId: "42", streamId: "stream1", etag: "v1",
+        metadata: { codecKind: "ag-ui-codec-v1" }, content: { items: [] },
+      });
+    }
+    const handling = fake.emitGroupStream(stream);
+    try {
+      if (cancellation !== "not-started") {
+        push({
+          groupName: "room1", fromUserId: "agent", dataType: "json",
+          stream: { streamId: "stream1", streamSequenceId: 1 },
+          data: { operation: "MessageItem", body: { itemId: 0, data: "head", metadata } },
+        });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        assert.ok(messages.length > 0);
+        if (cancellation === "clearCodec") client.clearCodec();
+        else fake.emitMessageDeleted(conversation, "42");
+      }
+      await handling;
+      assert.equal(ended, false, "Cancellation cleanup finishes while the server is still generating");
+      const messageCount = messages.length;
+      for (let batch = 0; batch < 3; batch++) {
+        for (let index = 0; index < 100; index++) {
+          push({
+            groupName: "room1", fromUserId: "agent", dataType: "json",
+            stream: { streamId: "stream1", streamSequenceId: 2 + batch * 100 + index },
+            data: index === 0
+              ? { operation: "MessageCheckPoint", body: { conversation, messageId: "42", etag: "later" } }
+              : { operation: "MessageItem", body: { itemId: 0, data: "discard", metadata } },
+          });
+        }
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        assert.equal(queued.length, 0, "Frames must not accumulate after the recovery handler returns");
+      }
+      assert.equal(messages.length, messageCount);
+      assert.equal(checkpoints.length, 0);
+      assert.equal(fake.historyCalls.length, 0);
+    } finally {
+      ended = true;
+      reader?.({ done: true, value: undefined });
+      reader = undefined;
+      await handling;
+      await client.stop();
+    }
+  });
+}
+
 test("an older stream handler cannot remove the replacement recovery before MessageDeleted cancels it", async () => {
   const fake = new FakeWebPubSubClient();
   const client = createClient(fake);

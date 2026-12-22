@@ -458,6 +458,12 @@ positions. A generated image is a `Binary` placeholder with empty `content`,
 not inline image bytes or a dereference-ready URI. Its `metadata.contentType`,
 `fileName` and `size` are retained when supplied. Text attachments remain Text;
 metadata maps replace previous maps without losing accumulated content.
+
+media metadata alone does not imply Binary. Binary inference applies only to
+empty attachment placeholders without codec metadata. Once an item's type is
+known, subsequent empty or metadata-only updates preserve it, so Text attachment
+data still reaches both `content.text` and its codec.
+
 An attachment-only update emits a `message` event even when it produces no
 AG-UI event. In that case `decodedMessage.delta` is undefined, not a repeated
 text delta. Unknown positions in a partially observed stream are empty item
@@ -545,7 +551,17 @@ The buffer is limited to 1024 frames and 4 MiB of UTF-16 serialized payload
 accounting. A failed read, unsupported codec, timeout or buffer overflow is
 logged; the SDK waits for a later checkpoint rather than applying uncertain
 content. Leave, stop/restart and clearing codecs cancel pending recovery and
-discard late results. When a handler for the same room/stream is replaced,
+discard late results. Cancellation (including message deletion) immediately
+stops decoding and releases recovery registration without waiting for generation
+to finish. A discard-only reader continues consuming the same transport iterator,
+reusing any outstanding read, until the transport ends or fails. It emits no
+message/checkpoint events, performs no recovery reads and does not cancel the
+Agent's upstream generation. This prevents unread frames from accumulating in
+the transport after the recovery handler returns; terminal drain errors are
+logged. Streams delivered while the chat client is not started are drained in
+the same way.
+
+When a handler for the same room/stream is replaced,
 the old handler's cleanup cannot remove the active replacement's recovery.
 Close/end before a checkpoint does not expose partial
 text; a normal stream end can still finish an already-started snapshot read.

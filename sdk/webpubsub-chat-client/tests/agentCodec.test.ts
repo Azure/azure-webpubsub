@@ -202,6 +202,9 @@ test("live binary attachments keep optional or unsupported media metadata withou
       type: "Binary", content: {}, isAttachment: true, metadata: fields,
     });
     assert.equal(emitted[0]?.decodedMessage, undefined);
+    receiver.receiveLive(createLiveItem(0, "", {}));
+    assert.equal(emitted.at(-1)?.content.items?.[0].type, "Binary");
+    assert.equal(emitted.at(-1)?.decodedMessage, undefined);
   }
 });
 
@@ -220,6 +223,55 @@ test("live Text attachments preserve flags and replace custom metadata without d
     type: "Text", content: { text: "ab" }, isAttachment: true, metadata: { custom: {} },
   });
   assert.equal(inputs[0].isAttachment, true);
+});
+
+test("live Text attachment data and empty updates retain Text identity alongside media metadata", () => {
+  const emitted: ChatMessage[] = [];
+  const receiver = createReceiver(createChatMessage([]), (message) => emitted.push(message));
+  const media = { isAttachment: true, contentType: "text/plain", fileName: "note.txt", size: 5 };
+  const send = (data: string, metadata?: Record<string, string>) => receiver.receiveLive({
+    groupName: "room", fromUserId: "agent", dataType: "json",
+    stream: { streamId: "stream", streamSequenceId: 1 },
+    data: { operation: "MessageItem", body: { itemId: 0, data, ...media, ...(metadata ? { metadata } : {}) } },
+  });
+  send("hello", { [eventTypeTag]: "text_message", [streamingStatusTag]: "streaming" });
+  assert.equal(emitted.at(-1)?.content.items?.[0].type, "Text");
+  assert.equal(emitted.at(-1)?.content.items?.[0].content?.text, "hello");
+  send("");
+  send("", { [eventTypeTag]: "text_message", [streamingStatusTag]: "completed" });
+  const last = emitted.at(-1)!;
+  assert.deepEqual(last.content.items?.[0], {
+    type: "Text", content: { text: "hello" }, isAttachment: true,
+    metadata: {
+      contentType: "text/plain", fileName: "note.txt", size: 5,
+      custom: { [eventTypeTag]: "text_message", [streamingStatusTag]: "completed" },
+    },
+  });
+  const decoded = last.decodedMessage as AgUiDecodedMessage;
+  assert.equal(decoded.accumulated.filter((event) => event.type === EventType.TEXT_MESSAGE_CONTENT)
+    .map((event) => event.delta).join(""), "hello");
+  assert.equal(decoded.accumulated.filter((event) => event.type === EventType.TEXT_MESSAGE_START).length, 1);
+  assert.equal(decoded.accumulated.filter((event) => event.type === EventType.TEXT_MESSAGE_END).length, 1);
+});
+
+test("an empty Text attachment start with codec metadata is not inferred as a binary placeholder", () => {
+  const emitted: ChatMessage[] = [];
+  const receiver = createReceiver(createChatMessage([]), (message) => emitted.push(message));
+  receiver.receiveLive({
+    groupName: "room", fromUserId: "agent", dataType: "json",
+    stream: { streamId: "stream", streamSequenceId: 1 },
+    data: { operation: "MessageItem", body: {
+      itemId: 0, data: "", isAttachment: true, contentType: "text/plain", fileName: "note.txt", size: 0,
+      metadata: { [eventTypeTag]: "text_message", [streamingStatusTag]: "streaming" },
+    } },
+  });
+  assert.equal(emitted.at(-1)?.content.items?.[0].type, "Text");
+  receiver.receiveLive(createLiveItem(0, "hello", {
+    [eventTypeTag]: "text_message", [streamingStatusTag]: "completed",
+  }));
+  assert.equal(emitted.at(-1)?.content.items?.[0].content?.text, "hello");
+  assert.equal((emitted.at(-1)?.decodedMessage as AgUiDecodedMessage).accumulated
+    .filter((event) => event.type === EventType.TEXT_MESSAGE_CONTENT).map((event) => event.delta).join(""), "hello");
 });
 
 test("history preserves binary attachments, opaque references and original positions while decoding text", async () => {

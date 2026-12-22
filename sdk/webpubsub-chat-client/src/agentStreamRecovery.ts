@@ -62,31 +62,46 @@ export class AgentStreamRecovery {
   }
 
   public async run(): Promise<void> {
+    const canceledResult: IteratorResult<GroupStreamMessage> = { done: true, value: undefined };
     let finish!: (result: IteratorResult<GroupStreamMessage>) => void;
     const canceled = new Promise<IteratorResult<GroupStreamMessage>>((resolve) => { finish = resolve; });
     const cancel = () => {
       this._discardAttempt();
-      finish({ done: true, value: undefined });
+      finish(canceledResult);
     };
     this._cancel = cancel;
     this._options.signal.addEventListener("abort", cancel, { once: true });
     if (this._options.signal.aborted) cancel();
     const iterator = this._stream[Symbol.asyncIterator]();
+    let pendingRead: Promise<IteratorResult<GroupStreamMessage>> | undefined;
+    let transportEnded = false;
     try {
       while (!this._ended && !this._options.signal.aborted) {
-        const next = await Promise.race([iterator.next(), canceled]);
-        if (next.done || this._options.signal.aborted) break;
+        pendingRead = Promise.resolve(iterator.next());
+        const next = await Promise.race([pendingRead, canceled]);
+        if (next === canceledResult) break;
+        pendingRead = undefined;
+        if (next.done) {
+          transportEnded = true;
+          break;
+        }
+        if (this._options.signal.aborted) break;
         if (this._ended) continue;
         this._receive(next.value);
         if (this._ended) break;
       }
       // A normally completed stream can still have a snapshot read in flight.
-      while (this._attempt) await this._attempt.done;
+      while (this._attempt) await Promise.race([this._attempt.done, canceled]);
     } finally {
       this._ended = true;
       this._discardAttempt();
+      this._receiver = undefined;
       this._options.signal.removeEventListener("abort", cancel);
       this._cancel = undefined;
+      if (!transportEnded) {
+        // Keep the existing pending next() as the sole reader; cleanup must not wait for stream end.
+        void discardGroupStream(this._stream, iterator, pendingRead);
+      }
     }
   }
 
@@ -228,6 +243,19 @@ export class AgentStreamRecovery {
       clearTimeout(timer);
       if (this._attempt === attempt) this._attempt = undefined;
     }
+  }
+}
+
+export async function discardGroupStream(
+  stream: GroupStream,
+  iterator = stream[Symbol.asyncIterator](),
+  pendingRead?: Promise<IteratorResult<GroupStreamMessage>>,
+): Promise<void> {
+  try {
+    let next = await (pendingRead ?? iterator.next());
+    while (!next.done) next = await iterator.next();
+  } catch (error) {
+    logger.warning(`Failed to drain discarded Agent stream '${stream.streamId}': ${error}`);
   }
 }
 
