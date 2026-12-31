@@ -2,53 +2,248 @@ openapi: 3.0.0
 info:
   title: Web PubSub Chat API
   version: 1.0.0
-  description: API for Web PubSub Chat SDK
+  description: |
+    Web PubSub chat invocation and notification payloads. Invocations use
+    the chat. prefix and are not HTTP operations.
+
+x-chat-invocations:
+  login:
+    parameters: { $ref: '#/components/schemas/EmptyObject' }
+    response: { $ref: '#/components/schemas/UserProfile' }
+  getCurrentUserProperties:
+    parameters: { $ref: '#/components/schemas/EmptyObject' }
+    response: { $ref: '#/components/schemas/JsonObject' }
+  setCurrentUserProperties:
+    parameters: { $ref: '#/components/schemas/JsonObject' }
+    response: { $ref: '#/components/schemas/EmptyObject' }
+  getUserProperties:
+    parameters: { $ref: '#/components/schemas/SingleUser' }
+    response: { $ref: '#/components/schemas/JsonObject' }
+  getCurrentUserStatus:
+    parameters: { $ref: '#/components/schemas/EmptyObject' }
+    response: { $ref: '#/components/schemas/NullableJsonObject' }
+  setCurrentUserStatus:
+    parameters: { $ref: '#/components/schemas/NullableJsonObject' }
+    response: { $ref: '#/components/schemas/EmptyObject' }
+  getUserStatus:
+    parameters: { $ref: '#/components/schemas/SingleUser' }
+    response: { $ref: '#/components/schemas/NullableJsonObject' }
+  subscribeUserStatus:
+    parameters: { $ref: '#/components/schemas/SingleUser' }
+    response: { $ref: '#/components/schemas/EmptyObject' }
+  unsubscribeUserStatus:
+    parameters: { $ref: '#/components/schemas/SingleUser' }
+    response: { $ref: '#/components/schemas/EmptyObject' }
+  getRoom:
+    parameters: { $ref: '#/components/schemas/GetRoomOptions' }
+    response: { $ref: '#/components/schemas/RoomInfo' }
+  updateRoomProperties:
+    parameters: { $ref: '#/components/schemas/UpdateRoomPropertiesRequest' }
+    response: { $ref: '#/components/schemas/UpdateRoomPropertiesResponse' }
+  createRoom:
+    parameters: { $ref: '#/components/schemas/CreateRoomRequest' }
+    response: { $ref: '#/components/schemas/RoomInfo' }
+  getRoomMembers:
+    parameters: { $ref: '#/components/schemas/SingleRoom' }
+    response: { $ref: '#/components/schemas/GetRoomMembersResponse' }
+  leaveRoom:
+    parameters: { $ref: '#/components/schemas/SingleRoom' }
+    response: { $ref: '#/components/schemas/EmptyObject' }
+  manageRoomMember:
+    parameters: { $ref: '#/components/schemas/ManageRoomMemberRequest' }
+    response: { $ref: '#/components/schemas/EmptyObject' }
+  createConversation:
+    parameters: { $ref: '#/components/schemas/CreateConversationOptions' }
+    response: { $ref: '#/components/schemas/CreateConversationResponse' }
+  listConversations:
+    parameters: { $ref: '#/components/schemas/ListConversationsOptions' }
+    response:
+      type: array
+      items: { $ref: '#/components/schemas/ConversationInfo' }
+  queryMessageHistory:
+    parameters: { $ref: '#/components/schemas/MessageRangeQuery' }
+    response: { $ref: '#/components/schemas/QueryMessageHistoryResponse' }
+  sendTextMessage:
+    parameters: { $ref: '#/components/schemas/CreateTextMessage' }
+    response: { $ref: '#/components/schemas/SendMessageResponse' }
+  sendMessage:
+    parameters: { $ref: '#/components/schemas/CreateMessageRequest' }
+    response: { $ref: '#/components/schemas/SendMessageResponse' }
+  editMessage:
+    parameters: { $ref: '#/components/schemas/EditMessageRequest' }
+    response: { $ref: '#/components/schemas/EditMessageResponse' }
+  appendMessageItem:
+    parameters: { $ref: '#/components/schemas/AppendMessageContentItem' }
+    response: { $ref: '#/components/schemas/AppendMessageItemResponse' }
+  updateMessageItem:
+    parameters: { $ref: '#/components/schemas/UpdateMessageContentItem' }
+    response: { $ref: '#/components/schemas/EditMessageResponse' }
+  deleteMessageItem:
+    parameters: { $ref: '#/components/schemas/DeleteMessageContentItem' }
+    response: { $ref: '#/components/schemas/EditMessageResponse' }
+  reactToMessage:
+    parameters: { $ref: '#/components/schemas/ReactToMessageOptions' }
+    response: { $ref: '#/components/schemas/EmptyObject' }
+  dereference:
+    parameters: { $ref: '#/components/schemas/DereferenceRequest' }
+    response: { $ref: '#/components/schemas/DereferenceResult' }
+
+x-chat-planned-invocations:
+  makeReference:
+    parameters: { $ref: '#/components/schemas/MakeReferenceRequest' }
+    response: { $ref: '#/components/schemas/MakeReferenceResponse' }
+  completeAttachmentUpload:
+    parameters: { $ref: '#/components/schemas/CompleteAttachmentUploadRequest' }
+    response: { $ref: '#/components/schemas/CompleteAttachmentUploadResponse' }
+
+paths: {}
 
 components:
   schemas:
+    EmptyObject:
+      type: object
+      additionalProperties: false
+
+    JsonObject:
+      type: object
+      additionalProperties: true
+
+    NullableJsonObject:
+      type: object
+      nullable: true
+      additionalProperties: true
+
     NotificationType:
       type: string
       enum:
         - MessageCreated
         - MessageUpdated
+        - MessageReactionUpdated
         - MessageDeleted
         - RoomJoined
+        - RoomUpdated
+        - ConversationCreated
+        - ConversationUpdated
         - RoomLeft
         - RoomClosed
         - RoomMemberJoined
         - RoomMemberLeft
         - AddContact
+        - UserStatusUpdated
     
     Notification:
-      type: object
-      properties:
-        notificationType:
-          $ref: '#/components/schemas/NotificationType'
-        body:
-          oneOf:
-            - $ref: '#/components/schemas/NewMessageNotificationBody'
-            - $ref: '#/components/schemas/NewRoomNotificationBody'
-            - $ref: '#/components/schemas/UpdateMessageNotificationBody'
-            - $ref: '#/components/schemas/AddContactNotificationBody'
-            - $ref: '#/components/schemas/MemberJoinedNotificationBody'
-            - $ref: '#/components/schemas/MemberLeftNotificationBody'
-            - $ref: '#/components/schemas/RoomLeftNotificationBody'
-          discriminator:
-            propertyName: notificationType
-            mapping:
-              MessageCreated: '#/components/schemas/NewMessageNotificationBody'
-              MessageUpdated: '#/components/schemas/UpdateMessageNotificationBody'
-              MessageDeleted: '#/components/schemas/MessageDeletedNotificationBody'
-              RoomJoined: '#/components/schemas/NewRoomNotificationBody'
-              RoomLeft: '#/components/schemas/RoomLeftNotificationBody'
-              RoomClosed: '#/components/schemas/RoomClosedNotificationBody'
-              RoomMemberJoined: '#/components/schemas/MemberJoinedNotificationBody'
-              RoomMemberLeft: '#/components/schemas/MemberLeftNotificationBody'
-              AddContact: '#/components/schemas/AddContactNotificationBody'
-      required:
-        - notificationType
-        - body
+      oneOf:
+        - type: object
+          properties:
+            notificationType: { type: string, enum: [RoomUpdated] }
+            body: { $ref: '#/components/schemas/RoomUpdatedNotificationBody' }
+          required: [notificationType, body]
+        - type: object
+          properties:
+            notificationType: { type: string, enum: [ConversationCreated] }
+            body: { $ref: '#/components/schemas/ConversationCreatedNotificationBody' }
+          required: [notificationType, body]
+        - type: object
+          properties:
+            notificationType: { type: string, enum: [ConversationUpdated] }
+            body: { $ref: '#/components/schemas/ConversationUpdatedNotificationBody' }
+          required: [notificationType, body]
+        - type: object
+          properties:
+            notificationType: { type: string, enum: [MessageCreated] }
+            body: { $ref: '#/components/schemas/NewMessageNotificationBody' }
+          required: [notificationType, body]
+        - type: object
+          properties:
+            notificationType: { type: string, enum: [MessageUpdated] }
+            body: { $ref: '#/components/schemas/UpdateMessageNotificationBody' }
+          required: [notificationType, body]
+        - type: object
+          properties:
+            notificationType: { type: string, enum: [MessageReactionUpdated] }
+            body: { $ref: '#/components/schemas/MessageReactionUpdatedNotificationBody' }
+          required: [notificationType, body]
+        - type: object
+          properties:
+            notificationType: { type: string, enum: [RoomJoined] }
+            body: { $ref: '#/components/schemas/NewRoomNotificationBody' }
+          required: [notificationType, body]
+        - type: object
+          properties:
+            notificationType: { type: string, enum: [RoomLeft] }
+            body: { $ref: '#/components/schemas/RoomLeftNotificationBody' }
+          required: [notificationType, body]
+        - type: object
+          properties:
+            notificationType: { type: string, enum: [RoomMemberJoined] }
+            body: { $ref: '#/components/schemas/MemberJoinedNotificationBody' }
+          required: [notificationType, body]
+        - type: object
+          properties:
+            notificationType: { type: string, enum: [RoomMemberLeft] }
+            body: { $ref: '#/components/schemas/MemberLeftNotificationBody' }
+          required: [notificationType, body]
+        - type: object
+          properties:
+            notificationType: { type: string, enum: [UserStatusUpdated] }
+            body: { $ref: '#/components/schemas/UserStatusUpdatedNotificationBody' }
+          required: [notificationType, body]
+        - type: object
+          properties:
+            notificationType: { type: string, enum: [MessageDeleted] }
+            body: { $ref: '#/components/schemas/MessageDeletedNotificationBody' }
+          required: [notificationType, body]
+        - type: object
+          properties:
+            notificationType: { type: string, enum: [RoomClosed] }
+            body: { $ref: '#/components/schemas/RoomClosedNotificationBody' }
+          required: [notificationType, body]
+        - type: object
+          properties:
+            notificationType: { type: string, enum: [AddContact] }
+            body: { $ref: '#/components/schemas/AddContactNotificationBody' }
+          required: [notificationType, body]
     
+    RoomUpdatedNotificationBody:
+      type: object
+      description: |
+        Canonical room snapshot after a chat property write or REST replacement,
+        chat updates exclude only the calling connection; REST updates include
+        all room connections. Not a patch.
+        ETags are opaque and notifications can arrive out of order. Reload
+        after an error because a notification failure may follow a committed write.
+      properties:
+        roomId: { type: string }
+        title: { type: string }
+        defaultConversationId: { type: string }
+        properties: { $ref: '#/components/schemas/NullableJsonObject' }
+        etag: { type: string }
+      required: [roomId, title, defaultConversationId, properties, etag]
+
+    ConversationCreatedNotificationBody:
+      type: object
+      description: |
+        Chat creation excludes only the calling connection; REST creation
+        includes all room connections. Other connections of the caller receive it.
+      properties:
+        conversation: { $ref: '#/components/schemas/ChatConversation' }
+        title: { type: string }
+        state: { type: string, enum: [Normal] }
+        roomEtag: { type: string }
+      required: [conversation, title, state, roomEtag]
+
+    ConversationUpdatedNotificationBody:
+      type: object
+      description: |
+        Sent to all room connections after REST replaces, updates, archives or
+        soft deletes a conversation. Room ETags may be stale on receipt.
+      properties:
+        conversation: { $ref: '#/components/schemas/ChatConversation' }
+        title: { type: string }
+        state: { type: string, enum: [Normal, Archived, SoftDeleted] }
+        roomEtag: { type: string }
+      required: [conversation, title, state, roomEtag]
+
     NewMessageNotificationBody:
       type: object
       properties:
@@ -67,7 +262,9 @@ components:
           properties:
             notificationType:
               type: string
-              enum: [NewMessage]
+              enum: [MessageCreated]
+            body:
+              $ref: '#/components/schemas/NewMessageNotificationBody'
     NewRoomNotificationBody:
       type: object
       properties:
@@ -77,13 +274,10 @@ components:
           type: string
         defaultConversationId:
           type: string
-        properties:
-          type: object
-          nullable: true
-          description: null for now
       required:
         - roomId
         - title
+        - defaultConversationId
     
     NewRoomNotification:
       allOf:
@@ -92,15 +286,16 @@ components:
           properties:
             notificationType:
               type: string
-              enum: [NewRoom]
+              enum: [RoomJoined]
             body:
               $ref: '#/components/schemas/NewRoomNotificationBody'
-              required:
-                - roomId
-                - title
     
     UpdateMessageNotificationBody:
       type: object
+      description: |
+        Complete committed message snapshot. Successful REST message PATCH also
+        broadcasts MessageUpdated to all room connections, with the same etag
+        as the REST response. Rejected writes do not broadcast.
       properties:
         conversation:
           $ref: '#/components/schemas/ChatConversation'
@@ -117,9 +312,55 @@ components:
           properties:
             notificationType:
               type: string
-              enum: [UpdateMessage]
+              enum: [MessageUpdated]
             body:
               $ref: '#/components/schemas/UpdateMessageNotificationBody'
+
+    MessageReactionUpdatedNotificationBody:
+      type: object
+      properties:
+        conversation:
+          $ref: '#/components/schemas/ChatConversation'
+        messageId:
+          type: string
+        reactions:
+          type: array
+          items:
+            type: string
+        userId:
+          type: string
+      required: [conversation, messageId, reactions, userId]
+
+    MessageReactionUpdatedNotification:
+      allOf:
+        - $ref: '#/components/schemas/Notification'
+        - type: object
+          properties:
+            notificationType:
+              type: string
+              enum: [MessageReactionUpdated]
+            body:
+              $ref: '#/components/schemas/MessageReactionUpdatedNotificationBody'
+
+    UserStatusUpdatedNotificationBody:
+      type: object
+      properties:
+        userId:
+          type: string
+        status:
+          $ref: '#/components/schemas/NullableJsonObject'
+      required: [userId, status]
+
+    UserStatusUpdatedNotification:
+      allOf:
+        - $ref: '#/components/schemas/Notification'
+        - type: object
+          properties:
+            notificationType:
+              type: string
+              enum: [UserStatusUpdated]
+            body:
+              $ref: '#/components/schemas/UserStatusUpdatedNotificationBody'
     
     AddContactNotificationBody:
       type: object
@@ -149,10 +390,13 @@ components:
           type: string
         userId:
           type: string
+        defaultConversationId:
+          type: string
       required:
         - roomId
         - title
         - userId
+        - defaultConversationId
     
     MemberJoinedNotification:
       allOf:
@@ -161,7 +405,7 @@ components:
           properties:
             notificationType:
               type: string
-              enum: [MemberJoined]
+              enum: [RoomMemberJoined]
             body:
               $ref: '#/components/schemas/MemberJoinedNotificationBody'
 
@@ -174,10 +418,13 @@ components:
           type: string
         userId:
           type: string
+        defaultConversationId:
+          type: string
       required:
         - roomId
         - title
         - userId
+        - defaultConversationId
 
     MemberLeftNotification:
       allOf:
@@ -186,20 +433,28 @@ components:
           properties:
             notificationType:
               type: string
-              enum: [MemberLeft]
+              enum: [RoomMemberLeft]
             body:
               $ref: '#/components/schemas/MemberLeftNotificationBody'
 
     RoomLeftNotificationBody:
       type: object
+      description: |
+        Sent when removed, voluntarily leaving, or while the room is being
+        deleted. Deletion delivery is best effort and may precede cleanup or
+        be duplicated on retry. Refresh rooms on reconnect and distinguish a
+        recreated room by roomId and defaultConversationId.
       properties:
         roomId:
           type: string
         title:
           type: string
+        defaultConversationId:
+          type: string
       required:
         - roomId
         - title
+        - defaultConversationId
 
     RoomLeftNotification:
       allOf:
@@ -236,6 +491,11 @@ components:
 
     MessageDeletedNotificationBody:
       type: object
+      description: |
+        Sent to all room connections after a successful REST message deletion.
+        Failed deletes do not broadcast. Remove this message from local
+        conversation state; ignore it if already absent. DeleteMessageItem
+        removes only an item and sends MessageUpdated, not MessageDeleted.
       properties:
         conversation:
           $ref: '#/components/schemas/ChatConversation'
@@ -273,11 +533,14 @@ components:
           type: array
           items:
             type: string
-          description: Array of conversation IDs the user is in
-          example: ["id1", "id2", "id3"]
+          description: Legacy optional conversation IDs; not part of the current login contract.
+        properties:
+          $ref: '#/components/schemas/JsonObject'
+        status:
+          $ref: '#/components/schemas/JsonObject'
       required:
         - userId
-        - rooms
+        - roomIds
     
     ListUserConversationRequest:
       type: object
@@ -307,6 +570,11 @@ components:
     
     ChatConversation:
       type: object
+      description: |
+        Identify a conversation by conversationId, by roomId and topicId, or
+        by roomId alone for the default topic. If both forms are supplied they
+        must agree. Responses include all three fields; conversationId has the
+        form c.{roomId}.{topicId}.
       properties:
         roomId:
           type: string
@@ -314,7 +582,6 @@ components:
         topicId:
           type: string
           nullable: true
-          description: null for now
         conversationId:
           type: string
           nullable: true
@@ -402,6 +669,9 @@ components:
       properties:
         roomId:
           type: string
+        etag:
+          type: string
+          description: Canonical room row version.
         title:
           type: string
         defaultConversationId:
@@ -409,9 +679,16 @@ components:
         properties:
           type: object
           nullable: true
-          description: null for now
+          additionalProperties: true
+          description: Room properties, omitted when not set.
+        members:
+          type: array
+          items:
+            type: string
+          description: User IDs. GetRoom omits this field unless withMembers is true; omission does not mean an empty room.
       required:
         - roomId
+        - etag
         - title
         - defaultConversationId
 
@@ -424,9 +701,180 @@ components:
               type: array
               items:
                 type: string
-              description: List of user id
+              description: Member user IDs, required in this detailed shape when members have been requested.
           required:
             - members
+
+    GetRoomOptions:
+      type: object
+      properties:
+        id:
+          type: string
+        withMembers:
+          type: boolean
+          description: Optional. Defaults to false; GetRoom omits members unless explicitly true.
+      required: [id]
+
+    SingleRoom:
+      type: object
+      properties:
+        roomId:
+          type: string
+      required: [roomId]
+
+    SingleUser:
+      type: object
+      properties:
+        userId:
+          type: string
+      required: [userId]
+
+    SingleConversation:
+      type: object
+      properties:
+        conversation:
+          $ref: '#/components/schemas/ChatConversation'
+      required: [conversation]
+
+    SingleMessage:
+      type: object
+      properties:
+        conversation:
+          $ref: '#/components/schemas/ChatConversation'
+        messageId:
+          type: string
+      required: [conversation, messageId]
+
+    CreateRoomRequest:
+      type: object
+      description: The caller is always added to members and duplicates are removed.
+      properties:
+        roomId:
+          type: string
+        title:
+          type: string
+          description: Optional title, at most 256 UTF-16 code units.
+        members:
+          type: array
+          items:
+            type: string
+        properties:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: |
+            Initial room properties; null or omission means no properties.
+            The serialized JSON must fit in 64 KiB of UTF-16.
+
+    UpdateRoomPropertiesRequest:
+      type: object
+      description: |
+        Requires room membership and room.update_properties permission.
+        An omitted or null title leaves it unchanged. An omitted properties
+        value leaves it unchanged; null clears it. An object replaces the
+        complete properties object, removing unspecified fields. An empty
+        object replaces it with {}. Null field values are stored, not deleted.
+        The supplied object must fit in 64 KiB of UTF-16. Validation errors
+        leave the room unchanged. Only the canonical room title and properties
+        change; members, default conversation and default-topic metadata do not.
+        Requires the exact canonical room etag from GetRoom or a previous update.
+        A stale value, wildcard or concurrent change returns RoomETagMismatch
+        without overwriting the room. No-op updates still validate etag and
+        return the unchanged version. Successful writes send RoomUpdated to all
+        room connections except the caller, which receives the invocation
+        result; no-ops and rejections do not.
+      properties:
+        roomId:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{1,64}$'
+        etag:
+          type: string
+          description: Required exact current canonical room version.
+        title:
+          type: string
+          nullable: true
+          description: Replacement title, at most 256 UTF-16 code units; an empty string is allowed.
+        properties:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: Complete replacement; omission preserves it, null clears it, and an empty object stores {}.
+      required: [roomId, etag]
+
+    UpdateRoomPropertiesResponse:
+      type: object
+      properties:
+        etag:
+          type: string
+          description: Resulting room version; may become stale after a later change.
+      required: [etag]
+
+    GetRoomMembersResponse:
+      type: object
+      properties:
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/RoomMember'
+      required: [members]
+
+    CreateConversationOptions:
+      type: object
+      description: Requires room membership and room.create_conversation permission.
+      properties:
+        roomId:
+          type: string
+        title:
+          type: string
+          nullable: true
+          description: Optional title, at most 256 characters.
+      required: [roomId]
+
+    CreateConversationResponse:
+      type: object
+      properties:
+        conversation: { $ref: '#/components/schemas/ChatConversation' }
+        roomEtag:
+          type: string
+          description: Room version after creating the conversation.
+      required: [conversation, roomEtag]
+
+    ListConversationsOptions:
+      type: object
+      description: |
+        Selects one active room where the caller is a member. Omitted, null,
+        empty or invalid parentRoom is rejected. Includes the default and
+        archived conversations, excludes deleted ones. No ordering or pagination.
+      properties:
+        parentRoom:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{1,64}$'
+        requireTitle: { type: boolean }
+        requireProperties: { type: boolean }
+        requireApproximateMessageTimestamp: { type: boolean }
+      required: [parentRoom]
+
+    ConversationInfo:
+      type: object
+      properties:
+        conversationId: { type: string }
+        parentRoom: { type: string }
+        topicId: { type: string, nullable: true }
+        title:
+          type: string
+          nullable: true
+          description: Included when requireTitle is true.
+        properties:
+          type: object
+          nullable: true
+          enum: [null]
+          description: Included when requested; currently always null.
+        approximateMessageTimestamp:
+          type: string
+          format: date-time
+          nullable: true
+          description: Included when requested; approximate, possibly lagging or null.
+      required: [conversationId, parentRoom]
     
     RoomMemberJoinEnum:
       type: string
@@ -464,23 +912,47 @@ components:
     
     MessageRangeQuery:
       type: object
+      description: |
+        start and end are exclusive. Omission, null or an empty string leaves
+        that side unbounded. Non-empty bounds must be ASCII decimal IDs without
+        sign, whitespace or leading zeros except 0, at most 18446744073709551615.
+        Invalid bounds return InvalidRequest and identify the field.
       properties:
         conversation:
           $ref: '#/components/schemas/ChatConversation'
         start:
           type: string
           nullable: true
-          description: MessageId
+          pattern: '^$|^(0|[1-9][0-9]{0,19})$'
+          description: Exclusive lower bound; numeric value must fit in uint64.
         end:
           type: string
           nullable: true
-          description: MessageId
+          pattern: '^$|^(0|[1-9][0-9]{0,19})$'
+          description: Exclusive upper bound; numeric value must fit in uint64.
         maxCount:
           type: integer
-          default: 100
+          minimum: 1
+          maximum: 100
           nullable: true
+          description: Defaults to 100 when omitted or null.
       required:
         - conversation
+
+    QueryMessageHistoryResponse:
+      type: object
+      properties:
+        messages:
+          type: array
+          items:
+            $ref: '#/components/schemas/MessageInfo'
+        nextQuery:
+          anyOf:
+            - $ref: '#/components/schemas/MessageRangeQuery'
+            - type: object
+              nullable: true
+              enum: [null]
+      required: [messages, nextQuery]
     
     MessageInfo:
       type: object
@@ -493,32 +965,10 @@ components:
         createdAt:
           type: string
           format: date-time
-        bodyType:
-          type: string
-          example: Join/Leave/Text/Emoji/File/Image/Voice/...
-        messageBodyType:
-          type: string
-          example: Inline/Reference/External/...
         content:
-          type: object
-          properties:
-            text:
-              type: string
-              nullable: true
-            binary:
-              type: string
-              format: binary
-              nullable: true
-            items:
-              type: array
-              nullable: true
-              items:
-                $ref: '#/components/schemas/ContentItem'
+          $ref: '#/components/schemas/MessageContent'
         metadata:
-          type: object
-          nullable: true
-          additionalProperties:
-            type: string
+          $ref: '#/components/schemas/MessageMetadata'
         streamId:
           type: string
           nullable: true
@@ -533,123 +983,448 @@ components:
           nullable: true
           items:
             type: string
-      required:
-        - messageId
-        - sender
-        - sentAt
-        - messageType
-        - messageBodyType
+      required: [messageId, createdBy, createdAt, content]
+
+    MessageMetadata:
+      type: object
+      nullable: true
+      maxProperties: 16
+      description: At most 16 entries; keys are at most 32 characters and values at most 64 characters.
+      additionalProperties:
+        type: string
+
+    MessageContent:
+      type: object
+      description: |
+        For sends and edits, exactly one of text, binary, or a non-empty items
+        array is required. After attachments are externalized, the stored body
+        is limited to 65536 bytes. Each inline attachment is limited to 983025
+        bytes. Text sizes use UTF-8 bytes and binary sizes use decoded bytes.
+        These inclusive storage limits also apply to AppendMessageItem and
+        Agent streaming snapshots.
+      properties:
+        text:
+          type: string
+          nullable: true
+        binary:
+          type: string
+          format: byte
+          nullable: true
+        items:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/ContentItem'
+
     ContentItem:
       type: object
       properties:
         type:
           type: string
-        content:
-          type: object
-          properties:
-            text:
-              type: string
-              nullable: true
-            binary:
-              type: string
-              format: binary
-              nullable: true
-        metadata:
-          type: object
-          nullable: true
-          properties:
-            custom:
-              type: object
-              nullable: true
-              additionalProperties:
-                type: string
+          enum: [Text, Binary]
         isAttachment:
           type: boolean
-      required:
-        - content
+        content:
+          $ref: '#/components/schemas/MessageContentItemContentOrReference'
+        metadata:
+          $ref: '#/components/schemas/MessageContentItemMetadata'
+      required: [type, isAttachment, content]
+
+    MessageContentItemContentOrReference:
+      type: object
+      properties:
+        text:
+          type: string
+          nullable: true
+        binary:
+          type: string
+          format: byte
+          nullable: true
+        reference:
+          anyOf:
+            - $ref: '#/components/schemas/ContentItemReference'
+            - type: object
+              nullable: true
+              enum: [null]
+
+    ContentItemReference:
+      type: object
+      description: Opaque storage location; the containing item declares its Text or Binary type.
+      properties:
+        storageType:
+          type: string
+        uri:
+          type: string
+      required: [storageType, uri]
+
+    MessageContentItemMetadata:
+      type: object
+      nullable: true
+      properties:
+        contentType:
+          type: string
+          nullable: true
+        fileName:
+          type: string
+          nullable: true
+        size:
+          type: integer
+          format: int64
+          nullable: true
+        custom:
+          $ref: '#/components/schemas/MessageMetadata'
     
     CreateTextMessage:
       type: object
       properties:
         conversation:
           $ref: '#/components/schemas/ChatConversation'
-        message:
-          type: string
-        replyTo:
-          type: string
-          nullable: true
-        mentions:
-          type: array
-          nullable: true
-          items:
-            type: string
-      required:
-        - conversation
-        - message
-    
-    CreateMessage:
-      type: object
-      properties:
-        conversation:
-          $ref: '#/components/schemas/ChatConversation'
-        messageType:
-          type: string
-          example: Text/Emoji/File/Image/Voice/...
         content:
-          type: object
-          properties:
-            text:
-              type: string
-              nullable: true
-            binary:
-              type: string
-              format: binary
-              nullable: true
+          type: string
+          description: Non-whitespace text of at most 4096 UTF-16 code units.
         replyTo:
           type: string
           nullable: true
         mentions:
           type: array
           nullable: true
+          maxItems: 10
+          description: |
+            Existing user IDs matching the .NET pattern
+            ^(?!\.{1,2}\z)[^\s\p{Cc}\/\\#?:;]{1,64}\z.
+            Whitespace and the IDs . and .. are forbidden. Agent mentions have additional validation.
           items:
             type: string
-      required:
-        - conversation
-        - messageType
-        - content
+        metadata:
+          $ref: '#/components/schemas/MessageMetadata'
+      required: [conversation, content]
     
     MessageBody:
       type: object
       properties:
-        conversation:
-          $ref: '#/components/schemas/ChatConversation'
-        messageId:
-          type: string
-        messageType:
-          type: string
-          example: Join/Leave/Text/Emoji/File/Image/Voice/...
-        messageBodyType:
-          type: string
-          example: Inline/Reference/External/...
         content:
-          type: object
-          properties:
-            text:
-              type: string
-              nullable: true
-            binary:
-              type: string
-              format: binary
-              nullable: true
+          $ref: '#/components/schemas/MessageContent'
         replyTo:
           type: string
           nullable: true
-      required:
-        - conversation
-        - messageId
-        - messageType
-        - messageBodyType
-        - content
+        mentions:
+          type: array
+          nullable: true
+          maxItems: 10
+          description: |
+            Existing user IDs matching the .NET pattern
+            ^(?!\.{1,2}\z)[^\s\p{Cc}\/\\#?:;]{1,64}\z.
+            Whitespace and the IDs . and .. are forbidden. Agent mentions have additional validation.
+          items:
+            type: string
+        metadata:
+          $ref: '#/components/schemas/MessageMetadata'
+      required: [content]
+
+    CreateMessageRequest:
+      description: |
+        replyTo must refer to a message in the same conversation. Inline
+        attachment items are externalized and returned as content.reference.
+      allOf:
+        - $ref: '#/components/schemas/SingleConversation'
+        - $ref: '#/components/schemas/MessageBody'
+
+    CreateMessage:
+      allOf:
+        - $ref: '#/components/schemas/CreateMessageRequest'
+
+    EditMessageRequest:
+      description: |
+        Requires the author to be a current room member with
+        room.publish_message permission. The exact current etag is required;
+        stale values and * are rejected. Content replaces the whole body.
+        Omitted mentions, replyTo, and metadata are preserved; null clears
+        them, and supplied values replace them. References may only reuse a
+        storage type and URI already present in the original message. On
+        success the response contains the new etag, and MessageUpdated contains
+        the complete message and the same etag, including on the editing
+        connection. A later update can make the returned etag stale.
+      allOf:
+        - $ref: '#/components/schemas/SingleMessage'
+        - $ref: '#/components/schemas/MessageBody'
+        - type: object
+          properties:
+            etag:
+              type: string
+          required: [etag]
+
+    AppendMessageContentItem:
+      description: |
+        Appends one item, preserving existing order and message-level fields.
+        Top-level text or binary is first preserved as item 0. Requires the
+        message author, current room membership and room.publish_message.
+        The exact current etag is required; stale values, wildcard or a
+        concurrent modification return MessageETagMismatch without updating
+        the message. The item must contain exactly one of text, binary
+        or reference, and inline content must match type. Metadata, attachment
+        externalization and inclusive storage limits follow SendMessage and
+        EditMessage. References may only reuse a reference in the original
+        message, with case-insensitive storage type and exact URI comparison.
+        New attachments must be inline. Success sends the complete message and
+        new etag in the response and MessageUpdated, including to the calling connection, without
+        triggering an Agent request. Reload after an error before retrying to
+        avoid duplicate appends; attachment staging follows EditMessage.
+      allOf:
+        - $ref: '#/components/schemas/SingleMessage'
+        - $ref: '#/components/schemas/ContentItem'
+        - type: object
+          properties:
+            etag: { type: string }
+          required: [etag]
+
+    AppendMessageItemResponse:
+      type: object
+      properties:
+        itemIndex:
+          type: integer
+          minimum: 0
+          description: Zero-based position of the appended item.
+        etag:
+          type: string
+          description: New message version, usable for a later append or edit.
+      required: [itemIndex, etag]
+
+    UpdateMessageContentItem:
+      description: |
+        Replaces the complete item at itemIndex, preserving other items and
+        message-level fields. Top-level text or binary is treated as item 0.
+        Requires the exact current etag; stale values, wildcard or concurrent
+        changes return MessageETagMismatch. Out-of-range indices return
+        InvalidRequest. Permissions, references, attachment handling and
+        MessageUpdated delivery follow AppendMessageItem.
+      allOf:
+        - $ref: '#/components/schemas/SingleMessage'
+        - type: object
+          properties:
+            itemIndex: { type: integer, minimum: 0 }
+            item: { $ref: '#/components/schemas/ContentItem' }
+            etag: { type: string }
+          required: [itemIndex, item, etag]
+
+    DeleteMessageContentItem:
+      description: |
+        Removes the item at itemIndex and shifts later items one position
+        earlier. Requires the exact current etag; stale values, wildcard or
+        concurrent changes return MessageETagMismatch. An out-of-range index
+        or deletion of the last item returns InvalidRequest. Uses the same
+        author/membership/permission checks and MessageUpdated delivery as
+        AppendMessageItem. Does not delete the underlying attachment.
+      allOf:
+        - $ref: '#/components/schemas/SingleMessage'
+        - type: object
+          properties:
+            itemIndex: { type: integer, minimum: 0 }
+            etag: { type: string }
+          required: [itemIndex, etag]
+
+    ReactToMessageOptions:
+      description: |
+        Replaces the caller's complete reaction set. An empty array clears it.
+        Requires room.publish_reactions and sends MessageReactionUpdated.
+      allOf:
+        - $ref: '#/components/schemas/SingleMessage'
+        - type: object
+          properties:
+            reactions:
+              type: array
+              maxItems: 16
+              items:
+                type: string
+          required: [reactions]
+
+    DereferenceRequest:
+      description: |
+        Requires room membership and room.history permission. The type and
+        reference must match the same item in the current persisted message.
+        Storage type comparison is case-insensitive; URI comparison is exact.
+      allOf:
+        - $ref: '#/components/schemas/SingleMessage'
+        - type: object
+          properties:
+            type:
+              type: string
+              enum: [Text, Binary]
+            reference:
+              $ref: '#/components/schemas/ContentItemReference'
+          required: [type, reference]
+
+    DereferenceResult:
+      type: object
+      description: |
+        Table attachments return inline text or base64 binary. Planned Blob
+        support returns downloadUri and expiresAt for the exact recorded Blob
+        version, with no fallback to the current version. Removing the item or
+        revoking access prevents new URLs, but issued SAS URLs remain valid
+        until expiry. Blob support is not an implemented Table capability.
+      properties:
+        text:
+          type: string
+          nullable: true
+        binary:
+          type: string
+          format: byte
+          nullable: true
+        downloadUri:
+          type: string
+          nullable: true
+          description: Planned HTTPS-only, read-only, version-pinned Blob SAS; download via GET.
+        expiresAt:
+          type: string
+          format: date-time
+          description: Planned UTC expiry, present only with downloadUri.
+
+    MakeReferenceRequest:
+      description: |
+        Planned Blob upload reservation. Requires current membership and
+        room.publish_message. The server chooses a Blob name scoped to the
+        caller, hub and conversation. Proposed inclusive limit is 16 MiB.
+      allOf:
+        - $ref: '#/components/schemas/SingleConversation'
+        - type: object
+          properties:
+            size:
+              type: integer
+              format: int64
+              description: Expected payload byte length; not base64 length.
+            fileName:
+              type: string
+              nullable: true
+              description: Display name, not a storage path.
+            contentType: { type: string, nullable: true }
+          required: [size]
+
+    MakeReferenceResponse:
+      type: object
+      description: |
+        Planned opaque upload reference, not a final message reference.
+        uploadUri is a short-lived HTTPS-only single-object upload SAS without
+        read/list/delete rights. Do not log SAS URLs. Upload raw bytes with a
+        single Put Blob and x-ms-blob-type BlockBlob; retain x-ms-version-id.
+      properties:
+        storageType: { type: string, enum: [Blob] }
+        uri: { type: string }
+        uploadUri: { type: string }
+        expiresAt: { type: string, format: date-time }
+      required: [storageType, uri, uploadUri, expiresAt]
+
+    CompleteAttachmentUploadRequest:
+      description: |
+        Planned completion. Rechecks membership, publish permission and upload
+        ownership. Validates the exact version's existence and stored size at
+        the server-resolved reservation location. No latest-version fallback
+        or copying. First completion wins; same-version retries return the
+        same final reference while retained and authorized, even after SAS
+        expiry. Different versions conflict. New completion fails on expiry,
+        missing version or invalid size. Completion does not publish or grant reads.
+      allOf:
+        - $ref: '#/components/schemas/SingleConversation'
+        - type: object
+          properties:
+            reference: { $ref: '#/components/schemas/ContentItemReference' }
+            versionId:
+              type: string
+              description: Exact upload x-ms-version-id, not a Blob or message etag.
+          required: [reference, versionId]
+
+    CompleteAttachmentUploadResponse:
+      type: object
+      description: |
+        Planned distinct final reference for SendMessage; no SAS or Azure
+        storage locator. Only SendMessage may introduce a Blob attachment in
+        the first release. Publishing binds the final reference to one message.
+        Pending, expired, unknown, out-of-scope or references bound to another
+        message are rejected. Edit/append/update may only reuse an existing
+        reference in that same message. Uncertain writes retain the binding.
+      properties:
+        reference: { $ref: '#/components/schemas/ContentItemReference' }
+      required: [reference]
+
+    AgentMessageItem:
+      type: object
+      description: |
+        Append data to the item identified by itemId within this message
+        stream. When metadata is present it replaces the previous map. Live
+        attachment notifications do not confirm persistence; wait for a
+        MessageCheckPoint before dereferencing. Generated images have empty
+        data and may carry contentType, fileName, and size.
+      properties:
+        itemId:
+          type: integer
+          minimum: 0
+        data:
+          type: string
+        metadata:
+          $ref: '#/components/schemas/MessageMetadata'
+        isAttachment:
+          type: boolean
+        contentType:
+          type: string
+        fileName:
+          type: string
+        size:
+          type: integer
+          format: int64
+      required: [itemId, data]
+
+    MessageCheckPoint:
+      description: |
+        Identifies a persisted message snapshot covering all preceding item
+        updates. The service checks every 10 seconds while the Agent runs,
+        including before the first item. If no item changed, it may repeat the
+        same checkpoint without rewriting storage. Changed items must be saved
+        before notification; a failed save does not replay an older checkpoint
+        after newer items.
+        Recovery without a baseline: ignore items until the first checkpoint,
+        but handle Close and endOfStream. Fetch the persisted message using
+        conversation/messageId and buffer only subsequent items on that stream.
+        If the fetched etag matches, install it as baseline and apply buffered
+        updates in stream order. Never apply across a stream sequence gap;
+        recover from a later checkpoint instead. If etags differ, discard the
+        buffered updates. Use a fetched final message (no streamId) directly;
+        otherwise wait for a later checkpoint and buffer only following items.
+      allOf:
+        - $ref: '#/components/schemas/SingleMessage'
+        - type: object
+          properties:
+            itemIndex:
+              type: integer
+              nullable: true
+            etag:
+              type: string
+          required: [etag]
+
+    CloseMessage:
+      type: object
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+      required: [code, message]
+
+    StreamNotification:
+      description: Agent stream notification; body corresponds to operation.
+      oneOf:
+        - type: object
+          properties:
+            operation: { type: string, enum: [MessageItem] }
+            body: { $ref: '#/components/schemas/AgentMessageItem' }
+          required: [operation, body]
+        - type: object
+          properties:
+            operation: { type: string, enum: [MessageCheckPoint] }
+            body: { $ref: '#/components/schemas/MessageCheckPoint' }
+          required: [operation, body]
+        - type: object
+          properties:
+            operation: { type: string, enum: [Close] }
+            body: { $ref: '#/components/schemas/CloseMessage' }
+          required: [operation, body]
     
     JoinRoomState:
       type: string
@@ -722,18 +1497,17 @@ components:
       enum:
         - Add
         - Delete
-        - Update
     
     RoomMemberOperation:
       type: object
       properties:
+        roomId:
+          type: string
         operation:
           $ref: '#/components/schemas/RoomMemberOperationEnum'
-        member:
-          $ref: '#/components/schemas/RoomMember'
-      required:
-        - operation
-        - member
+        userId:
+          type: string
+      required: [roomId, operation, userId]
 
     RoomMemberOperationType:
       type: string
@@ -757,8 +1531,26 @@ components:
 
     SendMessageResponse:
       type: object
+      description: |
+        Response to SendTextMessage or SendMessage. The etag identifies the
+        initially persisted version and can be used for EditMessage, but may
+        become stale after another update. The sending connection does not
+        receive its own MessageCreated notification.
       properties:
         id:
           type: string
+        etag:
+          type: string
       required:
         - id
+        - etag
+
+    EditMessageResponse:
+      type: object
+      description: |
+        Version produced by this edit, also included in MessageUpdated. May be
+        used for a subsequent edit but can become stale after another update.
+      properties:
+        etag:
+          type: string
+      required: [etag]

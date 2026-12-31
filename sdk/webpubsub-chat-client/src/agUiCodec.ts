@@ -70,6 +70,7 @@ export class AgUiMessageDecoder implements MessageDecoder {
         `AG-UI decoder '${this.messageId}' cannot decode item for message '${item.messageId}'.`,
       );
     }
+    if (item.type === "Binary") return [];
 
     const decoded: AgUiDecodedMessage[] = [];
     for (const event of this._decodeItem(item)) {
